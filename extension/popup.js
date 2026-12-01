@@ -817,9 +817,11 @@ function parseFullApiResults(results, singleNum, group) {
     if (!memberName) continue
 
     const appliedCount = item.count || 0
-    // resultInfo 是 null 代表這場還沒開獎（result: "抽選中"），wonCount 目前只能先當 0，
-    // 用 pending 標記起來讓後端統計知道要排除，不是真的落選
-    const isPending = !item.resultInfo
+    // 還沒開獎（result: "抽選中"）時 wonCount 只能先當 0，用 pending 標記起來讓後端統計排除。
+    // 判斷要看 result 文字，不能看 resultInfo 是不是 null：落選的項目 resultInfo 也是 null
+    // （實測 42單 森平麗心 10/4 第2部：一筆 result "当選" resultInfo {win:1}、一筆 result "落選"
+    // resultInfo null），舊版把落選誤判成抽選中，合併後整筆被標 pending、中選的那口跟著從統計消失
+    const isPending = item.result ? item.result.includes('抽選中') : !item.resultInfo
     const wonCount = parseInt(item.resultInfo?.win || '0')
     const lotteryRound = parseLotteryRound(prizeInfo.times || '')
 
