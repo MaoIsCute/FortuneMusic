@@ -729,7 +729,7 @@ func FixSingleTitle(c *gin.Context) {
 		}
 	}
 
-	var recAffected, purAffected int64
+	var recAffected, purAffected, fullAffected int64
 
 	if req.SingleNumber != 0 {
 		recAffected = db.DB.Model(&models.Record{}).
@@ -738,6 +738,10 @@ func FixSingleTitle(c *gin.Context) {
 		purAffected = db.DB.Model(&models.Purchase{}).
 			Where(`"group" = ? AND single_number = ? AND single_name != ?`, req.Group, req.SingleNumber, req.SingleName).
 			Update("single_name", req.SingleName).RowsAffected
+		// 全握／簽名會的既有記錄也要一起回填：PushFullRecords 只在寫入當下查 titles，
+		// 曲名事後才登記的話，已存在的記錄會一直停在「43rdシングル」這種沒有標題的模板名稱，
+		// 要等每個使用者各自重新同步才會被修正。全握/簽名會只有單曲，不會有 single_number = 0
+		fullAffected = updateFullSingleNames(req.Group, req.SingleNumber, req.SingleName)
 		upsertTitle(req.Group, req.SingleNumber, "", req.SingleName, rd)
 	} else {
 		orgName := req.OrgAlbumName
@@ -757,7 +761,21 @@ func FixSingleTitle(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{"updated": recAffected + purAffected})
+	c.JSON(http.StatusOK, gin.H{"updated": recAffected + purAffected + fullAffected})
+}
+
+// updateFullSingleNames 把全握（full_records）與簽名會（sign_events）中指定單曲的 single_name
+// 回填成登記的標題，回傳受影響筆數。FixSingleTitle / BulkSetTitles 共用。
+func updateFullSingleNames(group string, singleNumber int, singleName string) int64 {
+	if singleNumber == 0 {
+		return 0
+	}
+	where := `"group" = ? AND single_number = ? AND single_name != ?`
+	full := db.DB.Model(&models.FullRecord{}).Where(where, group, singleNumber, singleName).
+		Update("single_name", singleName).RowsAffected
+	sign := db.DB.Model(&models.SignEvent{}).Where(where, group, singleNumber, singleName).
+		Update("single_name", singleName).RowsAffected
+	return full + sign
 }
 
 // BulkSetTitles 一次登記多筆已知的單曲名稱（不需要先出現 タイトル未定 問題），
@@ -799,6 +817,7 @@ func BulkSetTitles(c *gin.Context) {
 		recResult := recQuery.Update("single_name", t.SingleName)
 		purResult := purQuery.Update("single_name", t.SingleName)
 		updated += recResult.RowsAffected + purResult.RowsAffected
+		updated += updateFullSingleNames(t.Group, t.SingleNumber, t.SingleName)
 
 		// 批次登記單曲寫入 titles；專輯沒有 org_album_name 資訊，不存入 titles（只回填既有記錄）
 		if t.SingleNumber != 0 {
