@@ -734,3 +734,9 @@ ADMIN_EMAIL=...
 137. 擴充功能全握同步的預設結束單（`popup.js` 的 `GROUP_DEFAULT_END`）更新成各團體最新單曲：乃木坂46 42→43、日向坂46 17→18、櫻坂46 15→16（最小起始單 `GROUP_MIN_SINGLE` 不變）。之後有新單曲要記得一起改這裡。擴充功能升級至 v3.0（2.9 的下一版要跳整數，見「版本號進位陷阱」），不影響資料正確性，`MinExtensionVersion` 維持 2.9 不強制更新
 138. 全握同步錯誤提示補強（擴充功能 v3.1）：①「全握同步」讀取 ticket.fortunemeets.app 分頁時 `executeScript` 包 try/catch，分頁還沒載入完不會再按了沒反應；② 依 `lscache-accessToken-cacheexpiration`（單位是分鐘）先判斷登入是否過期——過期的 token 仍會留在 localStorage，同步時與每次抓取前在分頁內現讀時都檢查；③ ticket-api 回 403 也視為登入過期，並把按鈕切回「全握同步」。只是提示改善，`MinExtensionVersion` 維持 2.9
 139. 後台登記單曲曲名後，全握分析的單曲下拉仍顯示沒有曲名的「43單」→ `PushFullRecords` 只在寫入當下查 `titles`，但後台的 `FixSingleTitle`（單曲名稱編輯）/`BulkSetTitles`（單曲名稱批次登記）只回填 `records`/`purchases`，漏了 `full_records`/`sign_events`，曲名事後才登記的話既有全握/簽名會記錄會一直停在「43rdシングル」模板名稱，要等每個使用者各自重新同步才會修正。新增共用的 `updateFullSingleNames`，兩個端點都一併回填 `full_records`/`sign_events`（只處理單曲，全握/簽名會沒有 single_number = 0）。純後端修正，不用 bump 版本號
+140. 全握抓取加入專輯，抓取順序改成依發售日期（擴充功能 v3.2、前端 2.2）：
+    - forTUNE meets 活動設定檔在 `https://ticket.fortunemeets.app/data/{group}/{event}/config.json`，存在回 200、不存在回 403，可用來探測活動是否存在。2026/12 試過三團（+欅坂/吉本坂）1～8 張的 `AL`/`ALBUM`/`BEST` 等命名，只有乃木坂 `5thAL`（『My respect』）、櫻坂 `2ndAL`（『Addiction』）存在，寫在 `popup.js` 的 `GROUP_FULL_ALBUMS`；**之後有新的全握專輯要手動加進去**（跟 `GROUP_DEFAULT_END` 一樣）
+    - 每次全握抓取都會一起抓所選團體的專輯（不受起訖單曲範圍限制）。專輯記錄 `single_number = 0`、`single_name` 用跟個握一致的「5thアルバム『My respect』」；`order_id` 改用活動代號組（`full:nogizaka46_5thAL:...`），單曲的格式跟改版前完全相同，既有記錄不會被重複寫入
+    - 抓取順序：新端點 `POST /scrape/full/release-dates`（scrape_token 驗證）回傳該團體在 `titles` 登記的發售日期，單曲＋專輯依發售日由舊到新排序，沒有日期的放最後（同為無日期時維持單曲號由小到大、專輯在後）；取不到日期就退回原本順序。專輯日期用「5thアルバム」前綴比對 titles 專輯的 `single_name`/`org_album_name`。結束單留空（範圍未知）時不排序，單曲照舊抓到連續 3 張沒資料後再抓專輯
+    - 成員詳細分析（`writeFullDetailStats`）原本用 `single_number > 0` 判斷有沒有選單曲，選專輯（0）會報錯或篩選失效，改成看有沒有帶參數；`buildDetailSingleOptions` 原本跳過 `single_number = 0`，改成專輯也列入（排在該團體最後）。同一團體目前只有一張全握專輯，之後若有第二張，下拉與篩選都會跟第一張併在一起（都是 single_number = 0），到時要改用名稱區分
+    - 新端點不影響舊版擴充功能，`MinExtensionVersion` 維持 2.9

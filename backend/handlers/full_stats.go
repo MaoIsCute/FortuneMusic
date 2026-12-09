@@ -119,8 +119,12 @@ func writeFullDetailStats(c *gin.Context, query *gorm.DB) {
 	}
 
 	member := c.Query("member")
-	singleNumber, _ := strconv.Atoi(c.Query("single_number"))
-	if member == "" && singleNumber <= 0 {
+	// 專輯的 single_number 是 0（全握專輯，例：乃木坂 5thAL），所以要看「有沒有帶這個參數」，
+	// 不能用 > 0 判斷，否則選專輯時會被當成沒選單曲
+	snStr := c.Query("single_number")
+	singleNumber, snErr := strconv.Atoi(snStr)
+	hasSingle := snStr != "" && snErr == nil && singleNumber >= 0
+	if member == "" && !hasSingle {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 member 或 single_number"})
 		return
 	}
@@ -130,7 +134,7 @@ func writeFullDetailStats(c *gin.Context, query *gorm.DB) {
 	if grp := c.Query("group"); grp != "" {
 		query = query.Where(`"group" = ?`, grp)
 	}
-	if singleNumber > 0 {
+	if hasSingle {
 		query = query.Where("single_number = ?", singleNumber)
 	}
 	if et := c.Query("event_type"); et != "" {

@@ -8,11 +8,13 @@ function titleScore(name) {
 }
 
 // 依單曲統計的回傳（可能同一張單有多種 single_name）整理成單曲下拉選項：
-// 依 團體:單曲號 去重，名稱優先取有書名號標題的版本，團體依固定順序、單曲號新的在前
+// 依 團體:單曲號 去重，名稱優先取有書名號標題的版本，團體依固定順序、單曲號新的在前。
+// 全握專輯（例：乃木坂 5thAL）的單曲號是 0，排在該團體最後；目前每個團體只有一張全握專輯，
+// 同一團體之後若有第二張，會跟第一張併成同一個選項（後端也是用 single_number = 0 篩）
 export function buildDetailSingleOptions(rows, formatSingle) {
   const map = new Map()
   for (const r of rows) {
-    if (!r.single_number) continue
+    if (r.single_number == null) continue
     const key = `${r.group}:${r.single_number}`
     const prev = map.get(key)
     if (!prev || titleScore(r.single_name) > titleScore(prev.single_name)) {
@@ -20,7 +22,7 @@ export function buildDetailSingleOptions(rows, formatSingle) {
     }
   }
   return [...map.values()]
-    .map(s => ({ ...s, label: formatSingle(s.single_name) || `${s.single_number}單` }))
+    .map(s => ({ ...s, label: formatSingle(s.single_name) || (s.single_number ? `${s.single_number}單` : '專輯') }))
     .sort((a, b) => {
       const ga = GROUP_ORDER.indexOf(a.group), gb = GROUP_ORDER.indexOf(b.group)
       if (ga !== gb) return (ga < 0 ? 99 : ga) - (gb < 0 ? 99 : gb)

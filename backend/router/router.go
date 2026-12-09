@@ -52,6 +52,7 @@ func Setup(cfg *config.Config) *gin.Engine {
 		scrape.POST("/check-orders", handlers.CheckOrders)
 		scrape.POST("/update-titles", handlers.UpdateTitles)
 		scrape.POST("/full/push", handlers.PushFullRecords)
+		scrape.POST("/full/release-dates", handlers.GetFullReleaseDates)
 		scrape.POST("/check-entries", handlers.CheckEntries)
 		scrape.POST("/purchases/push", handlers.PushPurchases)
 		scrape.POST("/tickets/push", handlers.PushTicketHoldings)

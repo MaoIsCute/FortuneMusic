@@ -12,6 +12,44 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// GetFullReleaseDates 提供擴充功能全握抓取排序用的發售日期（來源是後台「單曲名稱」登記的 titles.release_date）：
+// 擴充功能把單曲範圍跟該團體的全握專輯（例：乃木坂 5thAL）依發售日期由舊到新排序後依序抓取，沒有日期的放最後。
+// 單曲以單曲號對應；專輯在 titles 裡 single_number = 0、以 org_album_name 為 key，回傳兩種名稱讓擴充功能自己比對。
+func GetFullReleaseDates(c *gin.Context) {
+	var req struct {
+		ScrapeToken string `json:"scrape_token" binding:"required"`
+		Group       string `json:"group" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 scrape_token 與 group"})
+		return
+	}
+	var user models.User
+	if err := db.DB.Where("scrape_token = ?", req.ScrapeToken).First(&user).Error; err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "無效的 scrape token"})
+		return
+	}
+
+	type albumDate struct {
+		Name        string `json:"name"`
+		OrgName     string `json:"org_name"`
+		ReleaseDate string `json:"release_date"`
+	}
+	var titles []models.Title
+	db.DB.Where(`"group" = ? AND release_date IS NOT NULL`, req.Group).Find(&titles)
+	singles := map[int]string{}
+	albums := []albumDate{}
+	for _, t := range titles {
+		d := t.ReleaseDate.Format("2006-01-02")
+		if t.SingleNumber > 0 {
+			singles[t.SingleNumber] = d
+		} else {
+			albums = append(albums, albumDate{Name: t.SingleName, OrgName: t.OrgAlbumName, ReleaseDate: d})
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"singles": singles, "albums": albums})
+}
+
 // isSignOrderID 判斷 order_id 是不是簽名會（單一成員 "_sign" 或全員參加 "_allsign"），
 // 不是的話就當成一般全握（FullRecord）處理。
 func isSignOrderID(orderID string) bool {

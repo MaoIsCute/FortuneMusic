@@ -788,9 +788,11 @@ function parseLotteryRound(times) {
   return times.includes('保障') ? n + 0.5 : n
 }
 
-function parseFullApiResults(results, singleNum, group) {
-  const suffix = ordinalSuffix(singleNum)
-  const singleName = `${singleNum}${suffix}シングル`
+// target 是 buildFullTargets() 產生的抓取目標：單曲 { singleNumber: 43, singleName: '43rdシングル', eventKey: '43rd' }、
+// 專輯 { singleNumber: 0, singleName: '5thアルバム『My respect』', eventKey: '5thAL' }。
+// order_id 用 eventKey 組，單曲的格式跟改版前完全一樣（full:nogizaka46_43rd:...），既有記錄才不會被當成新的重複寫入
+function parseFullApiResults(results, target, group) {
+  const { singleNumber: singleNum, singleName, eventKey } = target
   const recordMap = {}
 
   for (const item of results) {
@@ -825,7 +827,7 @@ function parseFullApiResults(results, singleNum, group) {
     const wonCount = parseInt(item.resultInfo?.win || '0')
     const lotteryRound = parseLotteryRound(prizeInfo.times || '')
 
-    const orderId = `full:${group}_${singleNum}${suffix}:${item.prizeId}:${memberName}:${lotteryRound}`
+    const orderId = `full:${group}_${eventKey}:${item.prizeId}:${memberName}:${lotteryRound}`
 
     if (recordMap[orderId]) {
       recordMap[orderId].applied_count += appliedCount
@@ -889,6 +891,55 @@ const FORTUNE_USER_ID_KEY = 'fortuneUserId'
 
 const GROUP_MIN_SINGLE  = { nogizaka46: 25, hinatazaka46: 4, sakurazaka46: 4 }
 const GROUP_DEFAULT_END = { nogizaka46: 43, hinatazaka46: 18, sakurazaka46: 16 }
+
+// forTUNE meets 上有全握的專輯（活動代號 = `${group}_${event}`，網址 ticket.fortunemeets.app/{group}/{event}）。
+// 2026/12 逐一試過 /data/{group}/{N}{AL|ALBUM|BEST...}/config.json，只有這兩張存在；之後有新專輯要手動加進來。
+// 每次全握抓取都會一起抓所選團體的專輯（不受起訖單曲範圍限制），single_number 存 0，名稱格式跟個握專輯一致
+const GROUP_FULL_ALBUMS = {
+  nogizaka46:   [{ event: '5thAL', albumNum: 5, name: '5thアルバム『My respect』' }],
+  sakurazaka46: [{ event: '2ndAL', albumNum: 2, name: '2ndアルバム『Addiction』' }],
+  hinatazaka46: [],
+}
+
+// 組出這次要抓的目標（單曲範圍 + 所選團體的全握專輯），依發售日期由舊到新排序，沒有日期的放最後；
+// 日期相同或都沒有日期時維持原本順序（單曲號由小到大，專輯在單曲之後）。
+// dates 來自後端 /scrape/full/release-dates（後台「單曲名稱」登記的發售日），取不到時就是原本順序
+function makeSingleTarget(n) {
+  const suffix = ordinalSuffix(n)
+  return { singleNumber: n, singleName: `${n}${suffix}シングル`, eventKey: `${n}${suffix}` }
+}
+function makeAlbumTargets(group) {
+  return (GROUP_FULL_ALBUMS[group] ?? []).map(a => ({ singleNumber: 0, singleName: a.name, eventKey: a.event, albumNum: a.albumNum }))
+}
+
+// 結束單留空（endNum = 0）時範圍未知、沒辦法事先排序：單曲照舊一路往下抓到連續沒資料
+// （state.singlesDone 由抓取迴圈設定），之後再抓專輯
+function* openEndedFullTargets(group, startNum, state) {
+  for (let n = startNum; !state.singlesDone; n++) yield makeSingleTarget(n)
+  yield* makeAlbumTargets(group)
+}
+
+function buildFullTargets(group, startNum, endNum, dates) {
+  const targets = []
+  for (let n = startNum; n <= endNum; n++) targets.push(makeSingleTarget(n))
+  targets.push(...makeAlbumTargets(group))
+
+  const albumPrefix = (num) => `${num}${ordinalSuffix(num)}アルバム`
+  const dateOf = (t) => {
+    if (t.singleNumber > 0) return dates?.singles?.[t.singleNumber] || null
+    const prefix = albumPrefix(t.albumNum)
+    const hit = (dates?.albums ?? []).find(a => (a.name || '').startsWith(prefix) || (a.org_name || '').startsWith(prefix))
+    return hit?.release_date || null
+  }
+
+  return targets
+    .map((t, i) => ({ ...t, releaseDate: dateOf(t), order: i }))
+    .sort((a, b) => {
+      if (a.releaseDate && b.releaseDate && a.releaseDate !== b.releaseDate) return a.releaseDate < b.releaseDate ? -1 : 1
+      if (!!a.releaseDate !== !!b.releaseDate) return a.releaseDate ? -1 : 1
+      return a.order - b.order
+    })
+}
 const fullGroupHintEl   = document.getElementById('fullGroupHint')
 
 function applyGroupConstraints() {
@@ -1041,18 +1092,42 @@ fullScrapeBtn.addEventListener('click', async () => {
 
   let totalNew = 0, totalSkipped = 0, emptyStreak = 0
   const MAX_EMPTY    = 3
-  const totalSingles = endNum > 0 ? endNum - startNum + 1 : 0
   let errorMsg = '', techError = ''
 
+  // 抓取順序依發售日期（後台「單曲名稱」登記的 titles.release_date），沒有日期的放最後；
+  // 取日期失敗不影響抓取，只是退回原本順序（單曲由小到大，專輯最後）
+  let releaseDates = null
+  if (endNum > 0) {
+    try {
+      const res = await backendFetch(`${backendUrl}/scrape/full/release-dates`, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ scrape_token: scrapeToken, group }),
+      })
+      if (res.ok) releaseDates = await res.json()
+    } catch {}
+  }
+  const openEndedState = { singlesDone: false }
+  const targets = endNum > 0
+    ? buildFullTargets(group, startNum, endNum, releaseDates)
+    : openEndedFullTargets(group, startNum, openEndedState)
+  const totalTargets = endNum > 0 ? targets.length : 0
+  let done = 0
+
   try {
-    for (let n = startNum; ; n++) {
-      if (endNum > 0 && n > endNum) break
+    for (const target of targets) {
       if (isStopping) break
 
-      const suffix      = ordinalSuffix(n)
-      const artistEvent = `${group}_${n}${suffix}`
+      const artistEvent = `${group}_${target.eventKey}`
+      const isOpenEndedSingle = endNum === 0 && target.singleNumber > 0
+      // 沒資料（InternalFailureException 或 results 空陣列）時：範圍未知的單曲累計連續空白數，到上限就停止往下抓單曲
+      const markEmpty = () => {
+        if (!isOpenEndedSingle) return
+        emptyStreak++
+        if (emptyStreak >= MAX_EMPTY) openEndedState.singlesDone = true
+      }
 
-      updateProgress('全握', n - startNum, totalSingles,
+      updateProgress('全握', done++, totalTargets,
         `正在抓取 ${artistEvent}... 新增 ${totalNew} · 跳過 ${totalSkipped}`)
 
       let apiResult
@@ -1101,8 +1176,7 @@ fullScrapeBtn.addEventListener('click', async () => {
         let parsed = null
         try { parsed = JSON.parse(apiResult.body) } catch {}
         if (parsed?.error === 'InternalFailureException') {
-          emptyStreak++
-          if (endNum === 0 && emptyStreak >= MAX_EMPTY) break
+          markEmpty()
           continue
         }
         errorMsg = `全握服務暫時無法使用（${artistEvent}），請稍後再試`
@@ -1121,14 +1195,13 @@ fullScrapeBtn.addEventListener('click', async () => {
 
       const results = data.results || []
       if (results.length === 0) {
-        emptyStreak++
-        if (endNum === 0 && emptyStreak >= MAX_EMPTY) break
+        markEmpty()
         continue
       }
-      emptyStreak = 0
+      if (isOpenEndedSingle) emptyStreak = 0
 
-      const records = parseFullApiResults(results, n, group)
-      const prizes  = parsePrizeResults(results, group, n)
+      const records = parseFullApiResults(results, target, group)
+      const prizes  = parsePrizeResults(results, group, target.singleNumber)
       if (records.length > 0 || prizes.length > 0) {
         const pushRes = await backendFetch(`${backendUrl}/scrape/full/push`, {
           method:  'POST',
