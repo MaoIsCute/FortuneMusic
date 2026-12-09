@@ -947,24 +947,31 @@ fullSyncBtn.addEventListener('click', async () => {
   const openNum = parseInt(fullStartEl.value) || parseInt(fullEndEl.value) || 1
   const tabId   = await openTicketTab(group, openNum, true)
 
-  const result = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: () => {
-      const dump = (store) => {
-        const out = {}
-        for (let i = 0; i < store.length; i++) {
-          const k = store.key(i)
-          out[k] = store.getItem(k)
+  let result
+  try {
+    result = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const dump = (store) => {
+          const out = {}
+          for (let i = 0; i < store.length; i++) {
+            const k = store.key(i)
+            out[k] = store.getItem(k)
+          }
+          return out
         }
-        return out
-      }
-      return {
-        local:   dump(localStorage),
-        session: dump(sessionStorage),
-        cookie:  document.cookie,
-      }
-    },
-  })
+        return {
+          local:   dump(localStorage),
+          session: dump(sessionStorage),
+          cookie:  document.cookie,
+        }
+      },
+    })
+  } catch (e) {
+    // 分頁剛開還沒載入完（或停在錯誤頁）時 executeScript 會丟例外，沒接住的話按鈕會毫無反應
+    showResult('error', `無法讀取 ticket.fortunemeets.app 分頁，請等頁面載入完再按一次「全握同步」\n\n${e.message}`)
+    return
+  }
   const { local, session, cookie } = result[0]?.result ?? {}
 
   // forTUNE meets 2026/10 起改成 JWT 驗證：登入後存 lscache-accessToken（呼叫 API 用 Bearer），
@@ -972,6 +979,17 @@ fullSyncBtn.addEventListener('click', async () => {
   const rawToken = local?.['lscache-accessToken'] ?? null
   const rawUser  = local?.['lscache-userId'] ?? local?.['lscache-id'] ?? session?.['lscache-id'] ?? null
   const userId = rawToken ? (rawUser ? rawUser.replace(/"/g, '') : 'token') : null
+
+  // lscache 的到期欄位：十進位字串，單位是「分鐘」（epoch 起算），跟 JWT exp 一致。
+  // 過期的 token 仍會留在 localStorage 裡，先在這裡擋掉，不要等到抓取時才吃 401
+  const rawExpiry = local?.['lscache-accessToken-cacheexpiration']
+  const expiryMs  = rawExpiry ? parseInt(rawExpiry, 10) * 60000 : null
+  if (rawToken && expiryMs && expiryMs <= Date.now()) {
+    showResult('error',
+      'forTUNE meets 登入已過期。\n\n' +
+      '請在剛開啟的 ticket.fortunemeets.app 分頁重新用帳號密碼登入，登入完成後再按一次「全握同步」。')
+    return
+  }
 
   if (!userId) {
     const fmt = (obj) => Object.entries(obj ?? {}).map(([k, v]) => `${k}: ${String(v).slice(0, 80)}`).join('\n') || '（空）'
@@ -1047,6 +1065,8 @@ fullScrapeBtn.addEventListener('click', async () => {
               let token = null
               try { token = JSON.parse(localStorage.getItem('lscache-accessToken')) } catch {}
               if (!token) return { status: 401, body: 'no lscache-accessToken' }
+              const exp = parseInt(localStorage.getItem('lscache-accessToken-cacheexpiration'), 10)
+              if (exp && exp * 60000 <= Date.now()) return { status: 401, body: 'lscache-accessToken expired' }
               const res = await fetch('https://ticket-api.fortunemeets.app/user/history2', {
                 headers: { 'x-artist-event': event, 'Authorization': `Bearer ${token}` },
               })
@@ -1070,9 +1090,11 @@ fullScrapeBtn.addEventListener('click', async () => {
         techError = `網路錯誤：${apiResult?.body ?? '未知'}`
         break
       }
-      if (apiResult.status === 401) {
+      // JWT 過期／無效時 ticket-api 可能回 401 或 403，兩者都當成要重新登入
+      if (apiResult.status === 401 || apiResult.status === 403) {
         await chrome.storage.local.remove(FORTUNE_USER_ID_KEY)
-        errorMsg = techError = '登入已過期，請重新點「全握同步」'
+        setFullWaitingMode(false)
+        errorMsg = techError = 'forTUNE meets 登入已過期，請在 ticket.fortunemeets.app 重新登入後再點「全握同步」'
         break
       }
       if (apiResult.status === 500) {
