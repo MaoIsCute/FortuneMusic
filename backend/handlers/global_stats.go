@@ -294,36 +294,11 @@ func GetGlobalFullStatsByRegion(c *gin.Context) {
 
 // GetGlobalFullDetailStats 跟 GetFullDetailStats 同一套查詢，不篩 user_id，供全握總表的成員詳細分析使用
 func GetGlobalFullDetailStats(c *gin.Context) {
-	type Row struct {
-		SingleNumber int     `json:"single_number"`
-		SingleName   string  `json:"single_name"`
-		MemberName   string  `json:"member_name"`
-		Venue        string  `json:"venue"`
-		Session      string  `json:"session"`
-		LotteryRound float64 `json:"lottery_round"`
-		TotalApplied int     `json:"total_applied"`
-		TotalWon     int     `json:"total_won"`
-	}
+	writeFullDetailStats(c, db.DB.Model(&models.FullRecord{}).Where("pending = ?", false))
+}
 
-	query := db.DB.Model(&models.FullRecord{}).Where("pending = ?", false)
-	if m := c.Query("member"); m != "" {
-		query = query.Where("member_name LIKE ?", "%"+m+"%")
-	}
-	if et := c.Query("event_type"); et != "" {
-		query = query.Where("event_type = ?", et)
-	}
-	if v := c.Query("venue"); v != "" {
-		query = query.Where("venue = ?", v)
-	}
-	if region := c.Query("region"); region != "" {
-		query = query.Where(venueRegionCaseSQL()+" = ?", region)
-	}
-
-	var rows []Row
-	query.Select("single_number, single_name, member_name, venue, session, lottery_round, SUM(applied_count) as total_applied, SUM(won_count) as total_won").
-		Group("single_number, single_name, member_name, venue, session, lottery_round").
-		Order("single_number ASC, member_name ASC, venue ASC, session ASC, lottery_round ASC").
-		Scan(&rows)
-
-	c.JSON(http.StatusOK, rows)
+// GetGlobalFullStatsBySingle 跟 GetFullStatsBySingle 同一套查詢，不篩 user_id，
+// 供全握總表成員詳細分析的「選擇單曲」下拉使用
+func GetGlobalFullStatsBySingle(c *gin.Context) {
+	writeFullStatsBySingle(c, db.DB.Model(&models.FullRecord{}).Where("pending = ?", false))
 }

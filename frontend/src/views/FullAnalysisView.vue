@@ -141,10 +141,15 @@
               <span :style="{ color: GROUP_COLORS.hinatazaka46, fontWeight: 500 }">日向坂46</span>
             </el-option>
           </el-select>
-          <el-select v-model="detailMember" placeholder="選擇成員" clearable style="width:160px" @change="loadDetail">
+          <el-select v-model="detailMember" placeholder="選擇成員" clearable filterable style="width:160px" @change="loadDetail">
             <el-option v-for="m in detailMemberOptions" :key="m.name" :label="m.name" :value="m.name">
             <span :style="{ color: GROUP_COLORS[m.group] }">{{ m.name }}</span>
           </el-option>
+          </el-select>
+          <el-select v-model="detailSingle" placeholder="選擇單曲" clearable filterable style="width:220px" @change="loadDetail">
+            <el-option v-for="s in detailSingleOptions" :key="s.key" :label="s.label" :value="s.key">
+              <span :style="{ color: GROUP_COLORS[s.group] }">{{ s.label }}</span>
+            </el-option>
           </el-select>
           <el-checkbox v-model="detailActiveOnly" @change="onDetailActiveOnlyChange">只顯示現役成員</el-checkbox>
           <el-select v-model="detailType" style="width:120px" @change="onDetailTypeChange">
@@ -171,17 +176,22 @@
           </el-checkbox-group>
         </div>
 
-        <div v-if="!detailMember" class="empty">請先選擇成員</div>
+        <div v-if="!detailMember && !detailSingle" class="empty">請選擇成員或單曲</div>
         <div v-else-if="detailLoading" class="empty">載入中...</div>
         <div v-else-if="detailRows.length === 0" class="empty">無資料</div>
         <el-table v-else :data="detailRows" stripe border table-layout="auto">
-          <el-table-column label="單曲" width="90" fixed>
+          <el-table-column v-if="detailBySingle" label="成員" min-width="90" fixed>
+            <template #default="{ row }">
+              <span :style="{ color: GROUP_COLORS[row.group] }">{{ row.member_name }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column v-else label="單曲" width="90" fixed>
             <template #default="{ row }">{{ formatSingle(row.single_name) || row.single_number + '單' }}</template>
           </el-table-column>
           <el-table-column label="場地" min-width="120">
             <template #default="{ row }">{{ row.venue || '—' }}</template>
           </el-table-column>
-          <el-table-column label="搭檔" width="130">
+          <el-table-column v-if="!detailBySingle" label="搭檔" width="130">
             <template #default="{ row }">
               <span v-if="row.partner" class="partner-name">{{ row.partner }}</span>
               <span v-else class="text-muted">—</span>
@@ -221,7 +231,8 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { getFullOverallStats, getFullStatsByMember, getFullDetailStats, getFullStatsBySingle, getFullStatsByRegion } from '../api/index'
-import { sortMembersByGroupAndGen, getMemberInfo } from '../utils/members'
+import { sortMembersByGroupAndGen, getMemberInfo, memberOrderIndex } from '../utils/members'
+import { buildDetailSingleOptions, buildDetailRows } from '../utils/fullDetail'
 
 const GROUP_COLORS  = { nogizaka46: '#9333ea', sakurazaka46: '#ec4899', hinatazaka46: '#0ea5e9' }
 const REGION_COLORS = { '関東': '#2563eb', '地方': '#f97316', 'その他': '#9ca3af' }
@@ -249,6 +260,8 @@ const openSections = ref(['type', 'region', 'member'])
 
 const detailFilterGroup = ref('')
 const detailMember   = ref('')
+const detailSingle   = ref('')   // `${group}:${single_number}`，團體一起帶避免不同團體同號撞在一起
+const singleList     = ref([])
 const detailActiveOnly = ref(false)
 const detailType     = ref('実体')
 const detailRegion   = ref('')
@@ -284,28 +297,20 @@ const overallRate = computed(() => {
 const detailSessions      = computed(() => [...new Set(detailData.value.map(r => r.session))].sort())
 const selectedRoundsSorted = computed(() => [...selectedRounds.value].sort((a, b) => a - b))
 
-const detailRows = computed(() => {
-  const map = {}
-  detailData.value.forEach(r => {
-    const key = `${r.single_number}:${r.member_name}:${r.venue}`
-    if (!map[key]) {
-      const partners = r.member_name.split('・').filter(n => n !== detailMember.value)
-      map[key] = {
-        single_number: r.single_number,
-        single_name:   r.single_name,
-        venue:         r.venue || '',
-        partner:       partners.length > 0 ? partners.join('・') : '',
-        cells: {},
-      }
-    }
-    map[key].cells[`${r.session}:${r.lottery_round}`] = { applied: r.total_applied, won: r.total_won }
-  })
-  return Object.values(map).sort((a, b) =>
-    a.single_number !== b.single_number
-      ? a.single_number - b.single_number
-      : a.venue.localeCompare(b.venue)
-  )
-})
+const detailSingleOptions = computed(() =>
+  singleList.value.filter(s => !detailFilterGroup.value || s.group === detailFilterGroup.value)
+)
+
+// 只選單曲、沒選成員時，表格改成「一列一個成員」
+const detailBySingle = computed(() => !!detailSingle.value && !detailMember.value)
+
+const detailRows = computed(() => buildDetailRows(detailData.value, {
+  member: detailMember.value,
+  bySingle: detailBySingle.value,
+  activeOnly: detailActiveOnly.value,
+  isActive: name => getMemberInfo(name).active ?? true,
+  orderIndex: memberOrderIndex,
+}))
 
 function onMemberGroupChange() {
   loadMemberStats()
@@ -351,10 +356,16 @@ function onDetailActiveOnlyChange() {
 }
 
 function onDetailGroupChange() {
+  let changed = false
   if (detailMember.value && !detailMemberOptions.value.some(m => m.name === detailMember.value)) {
     detailMember.value = ''
-    loadDetail()
+    changed = true
   }
+  if (detailSingle.value && !detailSingleOptions.value.some(s => s.key === detailSingle.value)) {
+    detailSingle.value = ''
+    changed = true
+  }
+  if (changed) loadDetail()
 }
 
 function onDetailRegionChange() {
@@ -363,10 +374,16 @@ function onDetailRegionChange() {
 }
 
 async function loadDetail() {
-  if (!detailMember.value) { detailData.value = []; return }
+  if (!detailMember.value && !detailSingle.value) { detailData.value = []; return }
   detailLoading.value = true
   try {
-    const params = { member: detailMember.value }
+    const params = {}
+    if (detailMember.value) params.member = detailMember.value
+    if (detailSingle.value) {
+      const [group, num] = detailSingle.value.split(':')
+      params.group = group
+      params.single_number = num
+    }
     if (detailType.value)   params.event_type = detailType.value
     if (detailRegion.value) params.region = detailRegion.value
     if (detailVenue.value)  params.venue = detailVenue.value
@@ -387,6 +404,8 @@ onMounted(async () => {
   const nameGroupMap = new Map()
   memberStats.value.forEach(m => m.member_name.split('・').forEach(n => { n = n.trim(); if (n) nameGroupMap.set(n, m.group || '') }))
   memberList.value = sortMembersByGroupAndGen([...nameGroupMap.entries()].map(([name, group]) => ({ name, group })))
+  const singlesRes = await getFullStatsBySingle()
+  singleList.value = buildDetailSingleOptions(singlesRes.data ?? [], formatSingle)
 })
 
 function rateClass(rate) {

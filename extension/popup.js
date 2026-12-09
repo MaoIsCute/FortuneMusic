@@ -888,7 +888,7 @@ function parsePrizeResults(results, group, singleNum) {
 const FORTUNE_USER_ID_KEY = 'fortuneUserId'
 
 const GROUP_MIN_SINGLE  = { nogizaka46: 25, hinatazaka46: 4, sakurazaka46: 4 }
-const GROUP_DEFAULT_END = { nogizaka46: 42, hinatazaka46: 17, sakurazaka46: 15 }
+const GROUP_DEFAULT_END = { nogizaka46: 43, hinatazaka46: 18, sakurazaka46: 16 }
 const fullGroupHintEl   = document.getElementById('fullGroupHint')
 
 function applyGroupConstraints() {

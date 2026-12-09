@@ -173,7 +173,7 @@ fortunemusic/
 | GET | `/api/full/stats/overall` | JWT | 全握整體統計 + 依類型/場地分組 |
 | GET | `/api/full/stats/by-member` | JWT | 全握依成員統計 |
 | GET | `/api/full/stats/by-single` | JWT | 全握依單曲統計 |
-| GET | `/api/full/stats/detail` | JWT | 全握依 (single, venue, session, member, lottery_round) 詳細分析，供成員詳細分析表格使用（venue 列入 GROUP BY，同張單不同場地分開計） |
+| GET | `/api/full/stats/detail` | JWT | 全握依 (single, venue, session, member, lottery_round) 詳細分析，供成員詳細分析表格使用（venue 列入 GROUP BY，同張單不同場地分開計）；`member` 或 `group`+`single_number` 至少要給一個（見 #134） |
 | GET | `/api/online-calc/singles` | JWT | 每個團體最新的單曲（有中選紀錄或券面快照），依最晚活動日排序 |
 | GET | `/api/online-calc/summary` | JWT | 一張單曲的付款模擬素材：券面保有数（已確定）+ 未付款中選單的格子明細（加總由前端做，勾選才能即時） |
 
@@ -721,3 +721,14 @@ ADMIN_EMAIL=...
     - 擴充功能升級至 v2.8（同 #131），前端 `APP_VERSION` 1.9 → 2.0，NavBar 改名「付款模擬」
     - 驗證方式：用獨立 profile 開 Chrome（`--remote-debugging-port=9222 --user-data-dir=C:Userssam66.fortune-chrome-debug --enable-unsafe-extension-debugging`，Chrome 137+ 不支援 `--load-extension`，改用 CDP `Extensions.loadUnpacked` 載入，ID 因為 manifest 有 `key` 所以跟正式一致），使用者手動登入後由 CDP 操作 popup 實際跑個握同步、讀頁面驗證
 133. 全握有中選的場次被當成「抽選中」沒有寫進中選數（例：42單 森平麗心 第2部/第3部明明有中）→ `parseFullApiResults()` 判斷 `isPending` 原本是看 `item.resultInfo` 是不是 null，但 `history2` API 裡**落選的項目 `resultInfo` 也是 null**，跟抽選中分不出來；而且同一個 dedup 組合下只要有一筆被判成抽選中，整組都會標成 pending。修正：改看 `item.result` 文字（`当選`／`落選`／`抽選中`），有 `result` 時只有含「抽選中」才算 pending，沒有 `result` 欄位才退回舊判斷。既有資料用 dry-run 確認後直接改 DB：活動日期已過（`event_date < '2026/11/23'`）卻還是 pending 的 `full_records` 47 筆（其中 9 筆有中選）、`sign_events` 7 筆改成 `pending=false`；活動日期在未來的 3 筆簽名會（user4 日向坂18、user4 櫻坂16、user97 櫻坂16）沒動，等重新同步。資料正確性 bug，擴充功能升級至 v2.9，`MinExtensionVersion` 一併提高到 2.9 強制更新。
+134. 全握「成員詳細分析」（`FullAnalysisView.vue` 個人版 + `DashboardView.vue` 全握總表全員版）新增「選擇單曲」下拉，可以只用單曲查：
+    - 不另做模式切換，表格依選了什麼自動決定每一列是什麼：只選成員 → 一列一張單曲＋場地（原本行為，含搭檔欄）；只選單曲 → 一列一個成員＋場地（第一欄改成團體色的成員名，多人合場維持「A・B」一列，不顯示搭檔欄）；兩個都選 → 該成員在這張單的那幾列
+    - 單曲下拉值是 `` `${group}:${single_number}` ``（避免 #113/#125 那種跨團體同號撞在一起），會跟著「團體」下拉縮小範圍，切換團體時不相容的選擇會自動清空；個人版選項來自 `GET /api/full/stats/by-single`，全員版新增 `GET /api/global/full/stats/by-single`（`GetGlobalFullStatsBySingle`）
+    - 後端：`GetFullDetailStats`/`GetGlobalFullDetailStats` 原本是兩份幾乎一樣的程式，抽成共用的 `writeFullDetailStats(c, baseQuery)`，新增 `group`、`single_number` 篩選，回傳多帶 `group`；`member` 跟 `single_number` 都沒給回 400。`GetFullStatsBySingle` 同樣抽成 `writeFullStatsBySingle`
+    - 前端：兩個頁面原本各自複製的 `detailRows`/`fDetailRows` 彙整邏輯，抽到 `utils/fullDetail.js` 的 `buildDetailRows()`/`buildDetailSingleOptions()` 共用。單曲模式排序：單人列在前、多人列在後，各自依 `memberOrderIndex`（團體→期別→五十音），同成員不同場地再依場地；「只顯示現役成員」勾選時隱藏全員都已畢業的列。同一張單在資料裡可能同時有「42ndシングル」跟「42ndシングル『是非に及ばず』」兩種名稱（後端 GROUP BY 會拆成兩列回來），彙整時合併 cells 並優先顯示有『標題』的名稱（原本的寫法是直接覆蓋 cell，同一格兩種名稱各有數字時會漏算其中一邊）
+    - 成員、單曲兩個下拉都加上 `filterable` 可打字搜尋；前端 `APP_VERSION` 2.0 → 2.1
+135. 成員下拉出現兩個「奥田いろは」→ 有一筆全握資料的成員名是「佐藤璃果・奥⽥いろは」，裡面的「⽥」是康熙部首 U+2F65，不是一般的「田」U+7530，畫面上長得一模一樣，但字串比對當成兩個人。來源是 forTUNE meets 回傳的原始文字。修正：
+    - `normalizeMember()`（`handlers/admin.go`，個握/全握/簽名會/花費/券面所有寫入路徑都會經過）把 U+2E80–U+2FDF（CJK 部首補充 + 康熙部首）區塊的字元逐字套 NFKC 轉回一般漢字（用 `golang.org/x/text/unicode/norm`，go.mod 改成直接依賴）；刻意只對這個區塊轉、不對整串套 NFKC，避免「﨑」「髙」、全形符號這類該保留的字被一起改掉
+    - 既有資料：dry-run 掃過 records/full_records/sign_events/purchases/ticket_holdings 五張表，只有 full_records id=3083 一筆（39單 2025/09/15 第1部，確認不是其他列的重複），只改 `member_name`；`order_id` 刻意不動，因為擴充功能重新同步時送來的 order_id 仍含原始字元，要對得上同一筆才不會重複寫入
+136. 試過把全握「成員詳細分析」的成員下拉改成「團體 → 五十音（不分期別）」，使用者確認後改回原本的「團體 → 期別 → 五十音」（`sortMembersByGroupAndGen`），排序函式 `sortMembersByGroupAndKana` 已刪掉。但 `utils/members.js` 的 `MEMBERS` 每筆補上的 `kana`（平假名讀音，202 筆）保留下來，目前沒有程式在用，之後要依讀音排序可以直接用；新增成員時記得一起補。讀音裡比較沒把握的是 6 期幾位（小津玲奈 おづれいな、川端晃菜 かわばたひな、鈴木佑捺 すずきゆうな）。另外比對讀音時發現 `MEMBERS` 宣告順序（期別內五十音，見 #94）有一處不對：乃木坂 6 期「愛宕心響」（おたぎ）排在「大越ひなの」（おおこし）前面，照五十音應該是大越在前，尚未修正
+137. 擴充功能全握同步的預設結束單（`popup.js` 的 `GROUP_DEFAULT_END`）更新成各團體最新單曲：乃木坂46 42→43、日向坂46 17→18、櫻坂46 15→16（最小起始單 `GROUP_MIN_SINGLE` 不變）。之後有新單曲要記得一起改這裡。擴充功能升級至 v3.0（2.9 的下一版要跳整數，見「版本號進位陷阱」），不影響資料正確性，`MinExtensionVersion` 維持 2.9 不強制更新

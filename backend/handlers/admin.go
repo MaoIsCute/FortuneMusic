@@ -7,15 +7,31 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"fortune-tracker/db"
 	"fortune-tracker/models"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 )
 
+// normalizeMember 統一成員名稱：去掉半形/全形空白，並把「康熙部首」「CJK 部首補充」區塊的字元
+// （U+2E80–U+2FDF）轉回一般漢字。forTUNE meets 的資料偶爾會吐出長得一模一樣的部首字元，
+// 例如「奥⽥いろは」的「⽥」是 U+2F65 不是「田」U+7530，不轉的話同一個人會被當成兩個成員
+// （成員下拉出現兩個奥田）。只對這個區塊套 NFKC，不對整個字串套，避免全形英數、
+// 「﨑」「髙」這類本來就該保留的字被一起改掉。
 func normalizeMember(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r >= 0x2E80 && r <= 0x2FDF {
+			if s := norm.NFKC.String(string(r)); utf8.RuneCountInString(s) == 1 {
+				r2, _ := utf8.DecodeRuneInString(s)
+				return r2
+			}
+		}
+		return r
+	}, name)
 	return strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(name), " ", ""), "　", "")
 }
 

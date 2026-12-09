@@ -136,5 +136,6 @@ export const getGlobalFullOverallStats = () => api.get('/api/global/full/stats/o
 export const getGlobalFullStatsByMember = (params = {}) => api.get('/api/global/full/stats/by-member', { params })
 export const getGlobalFullStatsByRegion = (params = {}) => api.get('/api/global/full/stats/by-region', { params })
 export const getGlobalFullDetailStats = (params = {}) => api.get('/api/global/full/stats/detail', { params })
+export const getGlobalFullStatsBySingle = (params = {}) => api.get('/api/global/full/stats/by-single', { params })
 
 export default api

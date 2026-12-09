@@ -3,12 +3,14 @@ package handlers
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"fortune-tracker/db"
 	"fortune-tracker/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // 場地→地區對照表（関東/地方）。実体場地目前只出現過這幾種，新場地上線後需要在這裡補一筆。
@@ -97,8 +99,15 @@ func GetFullStatsByMember(c *gin.Context) {
 
 func GetFullDetailStats(c *gin.Context) {
 	userID := getUserID(c)
+	writeFullDetailStats(c, db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND pending = ?", userID, false))
+}
 
+// writeFullDetailStats 是成員詳細分析的共用查詢（個人版 GetFullDetailStats、全員版 GetGlobalFullDetailStats
+// 只差在 base 有沒有篩 user_id）。可以用成員（member）或單曲（group + single_number）其中一個或兩個一起篩：
+// 只篩單曲時，前端會把同一張單的每個成員各自列成一列。
+func writeFullDetailStats(c *gin.Context, query *gorm.DB) {
 	type Row struct {
+		Group        string  `json:"group"`
 		SingleNumber int     `json:"single_number"`
 		SingleName   string  `json:"single_name"`
 		MemberName   string  `json:"member_name"`
@@ -109,9 +118,20 @@ func GetFullDetailStats(c *gin.Context) {
 		TotalWon     int     `json:"total_won"`
 	}
 
-	query := db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND pending = ?", userID, false)
-	if m := c.Query("member"); m != "" {
-		query = query.Where("member_name LIKE ?", "%"+m+"%")
+	member := c.Query("member")
+	singleNumber, _ := strconv.Atoi(c.Query("single_number"))
+	if member == "" && singleNumber <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 member 或 single_number"})
+		return
+	}
+	if member != "" {
+		query = query.Where("member_name LIKE ?", "%"+member+"%")
+	}
+	if grp := c.Query("group"); grp != "" {
+		query = query.Where(`"group" = ?`, grp)
+	}
+	if singleNumber > 0 {
+		query = query.Where("single_number = ?", singleNumber)
 	}
 	if et := c.Query("event_type"); et != "" {
 		query = query.Where("event_type = ?", et)
@@ -124,8 +144,8 @@ func GetFullDetailStats(c *gin.Context) {
 	}
 
 	var rows []Row
-	query.Select("single_number, single_name, member_name, venue, session, lottery_round, SUM(applied_count) as total_applied, SUM(won_count) as total_won").
-		Group("single_number, single_name, member_name, venue, session, lottery_round").
+	query.Select(`"group", single_number, single_name, member_name, venue, session, lottery_round, SUM(applied_count) as total_applied, SUM(won_count) as total_won`).
+		Group(`"group", single_number, single_name, member_name, venue, session, lottery_round`).
 		Order("single_number ASC, member_name ASC, venue ASC, session ASC, lottery_round ASC").
 		Scan(&rows)
 
@@ -160,7 +180,11 @@ func GetFullStatsByRegion(c *gin.Context) {
 
 func GetFullStatsBySingle(c *gin.Context) {
 	userID := getUserID(c)
+	writeFullStatsBySingle(c, db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND pending = ?", userID, false))
+}
 
+// writeFullStatsBySingle 是依單曲統計的共用查詢（個人版 GetFullStatsBySingle、全員版 GetGlobalFullStatsBySingle）。
+func writeFullStatsBySingle(c *gin.Context, q *gorm.DB) {
 	type Row struct {
 		Group        string  `json:"group"`
 		SingleNumber int     `json:"single_number"`
@@ -171,7 +195,6 @@ func GetFullStatsBySingle(c *gin.Context) {
 		WinRate      float64 `json:"win_rate"`
 	}
 	var rows []Row
-	q := db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND pending = ?", userID, false)
 	if grp := c.Query("group"); grp != "" {
 		q = q.Where(`full_records."group" = ?`, grp)
 	}

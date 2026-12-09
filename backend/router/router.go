@@ -124,6 +124,7 @@ func Setup(cfg *config.Config) *gin.Engine {
 		api.GET("/global/full/stats/by-member", handlers.GetGlobalFullStatsByMember)
 		api.GET("/global/full/stats/by-region", handlers.GetGlobalFullStatsByRegion)
 		api.GET("/global/full/stats/detail", handlers.GetGlobalFullDetailStats)
+		api.GET("/global/full/stats/by-single", handlers.GetGlobalFullStatsBySingle)
 	}
 
 	return r

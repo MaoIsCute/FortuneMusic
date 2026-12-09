@@ -471,10 +471,15 @@
                     <span :style="{ color: GROUP_COLORS.hinatazaka46, fontWeight: 500 }">日向坂46</span>
                   </el-option>
                 </el-select>
-                <el-select v-model="fDetailMember" placeholder="選擇成員" clearable style="width:160px" @change="fLoadDetail">
+                <el-select v-model="fDetailMember" placeholder="選擇成員" clearable filterable style="width:160px" @change="fLoadDetail">
                   <el-option v-for="m in fDetailMemberOptions" :key="m.name" :label="m.name" :value="m.name">
                   <span :style="{ color: GROUP_COLORS[m.group] }">{{ m.name }}</span>
                 </el-option>
+                </el-select>
+                <el-select v-model="fDetailSingle" placeholder="選擇單曲" clearable filterable style="width:220px" @change="fLoadDetail">
+                  <el-option v-for="s in fDetailSingleOptions" :key="s.key" :label="s.label" :value="s.key">
+                    <span :style="{ color: GROUP_COLORS[s.group] }">{{ s.label }}</span>
+                  </el-option>
                 </el-select>
                 <el-checkbox v-model="fDetailActiveOnly" @change="fOnDetailActiveOnlyChange">只顯示現役成員</el-checkbox>
                 <el-select v-model="fDetailType" style="width:120px" @change="fOnDetailTypeChange">
@@ -501,17 +506,22 @@
                 </el-checkbox-group>
               </div>
 
-              <div v-if="!fDetailMember" class="empty">請先選擇成員</div>
+              <div v-if="!fDetailMember && !fDetailSingle" class="empty">請選擇成員或單曲</div>
               <div v-else-if="fDetailLoading" class="empty">載入中...</div>
               <div v-else-if="fDetailRows.length === 0" class="empty">無資料</div>
               <el-table v-else :data="fDetailRows" stripe border table-layout="auto">
-                <el-table-column label="單曲" width="90" fixed>
+                <el-table-column v-if="fDetailBySingle" label="成員" min-width="90" fixed>
+                  <template #default="{ row }">
+                    <span :style="{ color: GROUP_COLORS[row.group] }">{{ row.member_name }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column v-else label="單曲" width="90" fixed>
                   <template #default="{ row }">{{ formatSingle(row.single_name) || row.single_number + '單' }}</template>
                 </el-table-column>
                 <el-table-column label="場地" min-width="120">
                   <template #default="{ row }">{{ row.venue || '—' }}</template>
                 </el-table-column>
-                <el-table-column label="搭檔" width="130">
+                <el-table-column v-if="!fDetailBySingle" label="搭檔" width="130">
                   <template #default="{ row }">
                     <span v-if="row.partner" class="partner-name">{{ row.partner }}</span>
                     <span v-else class="text-muted">—</span>
@@ -560,6 +570,7 @@ import { useDataStore } from '../stores/data'
 import { useThemeStore } from '../stores/theme'
 import LockedState from '../components/LockedState.vue'
 import { getMemberInfo, sortMembersByGroupAndGen, memberOrderIndex } from '../utils/members'
+import { buildDetailSingleOptions, buildDetailRows } from '../utils/fullDetail'
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
 import { LineChart, BarChart } from 'echarts/charts'
@@ -570,6 +581,7 @@ import {
   getGlobalStatsByMember, getGlobalStatsBySingle,
   getFullOverallStats,
   getGlobalFullOverallStats, getGlobalFullStatsByMember, getGlobalFullStatsByRegion, getGlobalFullDetailStats,
+  getGlobalFullStatsBySingle,
 } from '../api/index'
 
 use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
@@ -1145,6 +1157,8 @@ const fOpenSections = ref(['type', 'region', 'member'])
 
 const fDetailFilterGroup = ref('')
 const fDetailMember      = ref('')
+const fDetailSingle      = ref('')   // `${group}:${single_number}`
+const fSingleList        = ref([])
 const fDetailActiveOnly  = ref(false)
 const fDetailType        = ref('実体')
 const fDetailRegion      = ref('')
@@ -1180,36 +1194,30 @@ const fFilteredMemberStats = computed(() => fMemberStats.value.filter(r => {
 const fDetailSessions       = computed(() => [...new Set(fDetailData.value.map(r => r.session))].sort())
 const fSelectedRoundsSorted = computed(() => [...fSelectedRounds.value].sort((a, b) => a - b))
 
-const fDetailRows = computed(() => {
-  const map = {}
-  fDetailData.value.forEach(r => {
-    const key = `${r.single_number}:${r.member_name}:${r.venue}`
-    if (!map[key]) {
-      const partners = r.member_name.split('・').filter(n => n !== fDetailMember.value)
-      map[key] = {
-        single_number: r.single_number,
-        single_name:   r.single_name,
-        venue:         r.venue || '',
-        partner:       partners.length > 0 ? partners.join('・') : '',
-        cells: {},
-      }
-    }
-    map[key].cells[`${r.session}:${r.lottery_round}`] = { applied: r.total_applied, won: r.total_won }
-  })
-  return Object.values(map).sort((a, b) =>
-    a.single_number !== b.single_number
-      ? a.single_number - b.single_number
-      : a.venue.localeCompare(b.venue)
-  )
-})
+const fDetailSingleOptions = computed(() =>
+  fSingleList.value.filter(s => !fDetailFilterGroup.value || s.group === fDetailFilterGroup.value)
+)
+
+// 只選單曲、沒選成員時，表格改成「一列一個成員」
+const fDetailBySingle = computed(() => !!fDetailSingle.value && !fDetailMember.value)
+
+const fDetailRows = computed(() => buildDetailRows(fDetailData.value, {
+  member: fDetailMember.value,
+  bySingle: fDetailBySingle.value,
+  activeOnly: fDetailActiveOnly.value,
+  isActive: name => getMemberInfo(name).active ?? true,
+  orderIndex: memberOrderIndex,
+}))
 
 async function fLoadStats() {
-  // 這三支互相沒有依賴（各自用自己的篩選條件 ref），平行打省掉序列 await 疊加的延遲
-  const [statsRes] = await Promise.all([
+  // 這幾支互相沒有依賴（各自用自己的篩選條件 ref），平行打省掉序列 await 疊加的延遲
+  const [statsRes, singlesRes] = await Promise.all([
     getGlobalFullOverallStats(),
+    getGlobalFullStatsBySingle(),
     fLoadRegionStats(),
     fLoadMemberStats(),
   ])
+  fSingleList.value = buildDetailSingleOptions(singlesRes.data ?? [], formatSingle)
   fOverall.value = statsRes.data.overall ?? { total_applied: 0, total_won: 0 }
   fByType.value  = (statsRes.data.by_type ?? []).map(r => ({ ...r, win_rate_num: parseFloat(r.win_rate) }))
   fContributorCount.value = statsRes.data.contributor_count ?? 0
@@ -1263,10 +1271,16 @@ function fOnDetailActiveOnlyChange() {
 }
 
 function fOnDetailGroupChange() {
+  let changed = false
   if (fDetailMember.value && !fDetailMemberOptions.value.some(m => m.name === fDetailMember.value)) {
     fDetailMember.value = ''
-    fLoadDetail()
+    changed = true
   }
+  if (fDetailSingle.value && !fDetailSingleOptions.value.some(s => s.key === fDetailSingle.value)) {
+    fDetailSingle.value = ''
+    changed = true
+  }
+  if (changed) fLoadDetail()
 }
 
 function fOnDetailRegionChange() {
@@ -1275,10 +1289,16 @@ function fOnDetailRegionChange() {
 }
 
 async function fLoadDetail() {
-  if (!fDetailMember.value) { fDetailData.value = []; return }
+  if (!fDetailMember.value && !fDetailSingle.value) { fDetailData.value = []; return }
   fDetailLoading.value = true
   try {
-    const params = { member: fDetailMember.value }
+    const params = {}
+    if (fDetailMember.value) params.member = fDetailMember.value
+    if (fDetailSingle.value) {
+      const [group, num] = fDetailSingle.value.split(':')
+      params.group = group
+      params.single_number = num
+    }
     if (fDetailType.value)   params.event_type = fDetailType.value
     if (fDetailRegion.value) params.region = fDetailRegion.value
     if (fDetailVenue.value)  params.venue = fDetailVenue.value
