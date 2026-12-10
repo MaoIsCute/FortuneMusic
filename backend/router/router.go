@@ -90,6 +90,7 @@ func Setup(cfg *config.Config) *gin.Engine {
 		api.GET("/admin/prizes", handlers.GetAdminPrizes)
 		api.PUT("/admin/status", handlers.UpdateStatus)
 		api.GET("/admin/price-tiers", handlers.GetPriceTiers)
+		api.GET("/admin/price-tiers/unpriced", handlers.GetUnpricedSingles)
 		api.POST("/admin/price-tiers/bulk", handlers.BulkSetPriceTiers)
 		api.DELETE("/admin/price-tiers/:id", handlers.DeletePriceTier)
 		api.GET("/scrape-token", handlers.GetScrapeToken)

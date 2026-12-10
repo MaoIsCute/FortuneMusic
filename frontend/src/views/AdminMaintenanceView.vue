@@ -189,7 +189,35 @@
         <p class="sub-text">
           登記「從某張單曲開始，握手券單價變成多少」，不用每張單曲都登記——之後新單曲只要還沒漲價，
           會自動沿用最新的級距。一行一筆，格式：<code>團體代碼,起始單曲號,單價</code>。
+          起始單曲號填 <code>0</code> 代表<strong>全握專輯的單價</strong>（例：<code>nogizaka46,0,3000</code>），只套用在專輯，不影響單曲。
         </p>
+
+        <!-- 尚未對應價格：全站有全握資料但查不到單價的單曲／專輯，直接填單價送出 -->
+        <p class="sub-text" style="margin-top:12px">
+          <strong>尚未對應價格</strong>（全站有全握資料、但查不到單價的單曲／專輯，花費頁會顯示「未登記價格」）：
+          <el-button size="small" text @click="loadUnpriced">重新整理</el-button>
+        </p>
+        <div v-if="unpricedSingles.length === 0" class="empty">全部都有對應價格 ✓</div>
+        <el-table v-else table-layout="auto" :data="unpricedSingles" stripe size="small" style="margin-bottom:16px">
+          <el-table-column label="團體" min-width="100">
+            <template #default="{ row }">{{ groupLabel(row.group) }}</template>
+          </el-table-column>
+          <el-table-column label="單曲" min-width="160">
+            <template #default="{ row }">{{ unpricedLabel(row) }}</template>
+          </el-table-column>
+          <el-table-column prop="users" label="使用者數" min-width="80" />
+          <el-table-column label="單價" min-width="220">
+            <template #default="{ row }">
+              <el-input-number v-model="row._price" :min="1" :step="100" :controls="false" size="small" placeholder="例：2000" style="width:110px" />
+              <el-button type="primary" size="small" :loading="row._saving" style="margin-left:8px" @click="saveUnpriced(row)">設定</el-button>
+            </template>
+          </el-table-column>
+          <el-table-column label="說明" min-width="200">
+            <template #default="{ row }">
+              <span class="sub-text">{{ row.single_number === 0 ? '設定這個團體的專輯單價' : `登記「從 ${row.single_number} 單開始」的級距，之後的單曲沿用到下一個級距為止` }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
         <p class="sub-text">
           範例：
           <el-button size="small" text @click="copyExample(PRICE_TIER_EXAMPLE)">📋 複製範例</el-button>
@@ -209,7 +237,9 @@
           <el-table-column label="團體" min-width="100">
             <template #default="{ row }">{{ groupLabel(row.group) }}</template>
           </el-table-column>
-          <el-table-column prop="from_single_number" label="起始單曲號" min-width="90" />
+          <el-table-column label="起始單曲號" min-width="90">
+            <template #default="{ row }">{{ row.from_single_number === 0 ? '專輯' : row.from_single_number }}</template>
+          </el-table-column>
           <el-table-column prop="unit_price" label="單價" min-width="80" />
           <el-table-column label="" min-width="60">
             <template #default="{ row }">
@@ -255,7 +285,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getAdminUsers, deleteUserRecords, deleteUserFullRecords, deleteUserPurchases, deleteUserSignEvents, deleteUserPrizes, previewUserRecords, previewUserFullRecords, previewUserPurchases, previewUserSignEvents, previewUserPrizes, getAdminScrapeLogs, normalizeMemberNames, getStatus, updateStatus, getPriceTiers, bulkSetPriceTiers, deletePriceTier } from '../api/index'
+import { getAdminUsers, deleteUserRecords, deleteUserFullRecords, deleteUserPurchases, deleteUserSignEvents, deleteUserPrizes, previewUserRecords, previewUserFullRecords, previewUserPurchases, previewUserSignEvents, previewUserPrizes, getAdminScrapeLogs, normalizeMemberNames, getStatus, updateStatus, getPriceTiers, getUnpricedSingles, bulkSetPriceTiers, deletePriceTier } from '../api/index'
 
 const GROUP_LABELS = { nogizaka46: '乃木坂46', sakurazaka46: '櫻坂46', hinatazaka46: '日向坂46' }
 function groupLabel(g) { return GROUP_LABELS[g] || g || '—' }
@@ -461,6 +491,37 @@ async function loadPriceTiers() {
     const res = await getPriceTiers()
     priceTiers.value = res.data ?? []
   } catch {}
+  await loadUnpriced()
+}
+
+// 全站有全握資料、但找不到對應單價的單曲／專輯，可以直接在列表上填單價：
+// 單曲送「從這張單開始」的級距（之後的單曲在下一個級距之前都會沿用），專輯送 0（專輯單價）
+const unpricedSingles = ref([])
+async function loadUnpriced() {
+  try {
+    const res = await getUnpricedSingles()
+    unpricedSingles.value = (res.data ?? []).map(r => ({ ...r, _price: null, _saving: false }))
+  } catch {}
+}
+function unpricedLabel(row) {
+  return formatSingle(row.single_name) || (row.single_number ? `${row.single_number}單` : '專輯')
+}
+async function saveUnpriced(row) {
+  const price = parseInt(row._price)
+  if (!price || price <= 0) {
+    ElMessage.warning('請輸入單價')
+    return
+  }
+  row._saving = true
+  try {
+    await bulkSetPriceTiers([{ group: row.group, from_single_number: row.single_number, unit_price: price }])
+    ElMessage.success(`已設定 ${groupLabel(row.group)} ${unpricedLabel(row)} ${price} 元`)
+    await loadPriceTiers()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '設定失敗')
+  } finally {
+    row._saving = false
+  }
 }
 
 async function submitBulkPriceTiers() {
@@ -495,7 +556,8 @@ async function submitBulkPriceTiers() {
 
 async function removePriceTier(row) {
   try {
-    await ElMessageBox.confirm(`確定要刪除「${groupLabel(row.group)} 從 ${row.from_single_number} 單開始 ${row.unit_price} 元」這筆級距？`, '刪除確認', { confirmButtonText: '確定刪除', cancelButtonText: '取消', type: 'warning' })
+    const what = row.from_single_number === 0 ? '專輯' : `從 ${row.from_single_number} 單開始`
+    await ElMessageBox.confirm(`確定要刪除「${groupLabel(row.group)} ${what} ${row.unit_price} 元」這筆級距？`, '刪除確認', { confirmButtonText: '確定刪除', cancelButtonText: '取消', type: 'warning' })
   } catch { return }
   try {
     await deletePriceTier(row.id)

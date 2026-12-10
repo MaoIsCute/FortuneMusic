@@ -29,9 +29,24 @@ func loadPriceTiersByGroup() map[string][]models.PriceTier {
 
 // resolveUnitPrice 找「該團體裡 from_single_number <= singleNumber 且最接近」的級距單價。
 // 沒有任何級距涵蓋這張單曲（例如比登記過的最早級距還早）時，ok 回傳 false。
+//
+// from_single_number = 0 是「專輯單價」的特殊級距：全握專輯的 single_number 都是 0（見 CLAUDE.md #140），
+// 專輯價格跟單曲不同（乃木坂 5thAL 一張 3000 円），所以單曲號 0 只查 from = 0 那一筆，
+// 單曲查價時則跳過它，否則「從 0 開始 3000」會變成所有比最早級距還舊的單曲都算 3000
 func resolveUnitPrice(byGroup map[string][]models.PriceTier, group string, singleNumber int) (price int, ok bool) {
 	tiers := byGroup[group]
+	if singleNumber == 0 {
+		for _, t := range tiers {
+			if t.FromSingleNumber == 0 {
+				return t.UnitPrice, true
+			}
+		}
+		return 0, false
+	}
 	for i := len(tiers) - 1; i >= 0; i-- {
+		if tiers[i].FromSingleNumber == 0 {
+			continue
+		}
 		if tiers[i].FromSingleNumber <= singleNumber {
 			return tiers[i].UnitPrice, true
 		}
@@ -47,6 +62,42 @@ func GetPriceTiers(c *gin.Context) {
 	var tiers []models.PriceTier
 	db.DB.Order(`"group", from_single_number`).Find(&tiers)
 	c.JSON(http.StatusOK, tiers)
+}
+
+// GetUnpricedSingles 列出全站有全握資料（握手、簽名會、商品抽選、序號快照，所有使用者）但找不到對應單價的
+// 單曲／專輯，管理者限定。後台「全握價格設定」用這份清單讓管理者直接填單價：單曲送 from_single_number = 單曲號
+// 的級距、專輯送 0（專輯單價，見 resolveUnitPrice）。users 是有這張資料的使用者數，方便判斷優先補哪張
+func GetUnpricedSingles(c *gin.Context) {
+	if !checkAdmin(c) {
+		return
+	}
+	type row struct {
+		Group        string `json:"group"`
+		SingleNumber int    `json:"single_number"`
+		SingleName   string `json:"single_name"`
+		Users        int    `json:"users"`
+	}
+	var rows []row
+	db.DB.Raw(`
+		SELECT "group", single_number, MAX(single_name) AS single_name, COUNT(DISTINCT user_id) AS users
+		FROM (
+			SELECT "group", single_number, single_name, user_id FROM full_records
+			UNION ALL SELECT "group", single_number, single_name, user_id FROM sign_events
+			UNION ALL SELECT "group", single_number, single_name, user_id FROM full_serial_counts
+			UNION ALL SELECT "group", single_number, '' AS single_name, user_id FROM prizes
+		) s
+		WHERE "group" <> ''
+		GROUP BY "group", single_number
+		ORDER BY "group", single_number DESC`).Scan(&rows)
+
+	tiers := loadPriceTiersByGroup()
+	unpriced := []row{}
+	for _, r := range rows {
+		if _, ok := resolveUnitPrice(tiers, r.Group, r.SingleNumber); !ok {
+			unpriced = append(unpriced, r)
+		}
+	}
+	c.JSON(http.StatusOK, unpriced)
 }
 
 // BulkSetPriceTiers 批次登記/更新級距設定（依 group+from_single_number upsert），管理者限定。
