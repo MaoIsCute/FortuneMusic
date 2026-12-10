@@ -371,6 +371,8 @@ type AdminUser struct {
 	SignEventCount  int64      `json:"sign_event_count"`
 	PrizeCount      int64      `json:"prize_count"`
 	LastScraped     *time.Time `json:"last_scraped"`
+	// 這個使用者綁定的 Fortune 帳號（見 models.FortuneAccount），另外查再併進來
+	FortuneAccounts []models.FortuneAccount `gorm:"-" json:"fortune_accounts"`
 }
 
 func GetAdminUsers(c *gin.Context) {
@@ -391,6 +393,19 @@ func GetAdminUsers(c *gin.Context) {
 			(SELECT MAX(records.scraped_at) FROM records WHERE records.user_id = users.id) as last_scraped`).
 		Order("users.id").
 		Scan(&users)
+
+	var accs []models.FortuneAccount
+	db.DB.Order("created_at").Find(&accs)
+	byUser := map[uint][]models.FortuneAccount{}
+	for _, a := range accs {
+		byUser[a.UserID] = append(byUser[a.UserID], a)
+	}
+	for i := range users {
+		users[i].FortuneAccounts = byUser[users[i].ID]
+		if users[i].FortuneAccounts == nil {
+			users[i].FortuneAccounts = []models.FortuneAccount{}
+		}
+	}
 	c.JSON(http.StatusOK, users)
 }
 
@@ -476,6 +491,18 @@ func DeleteUserFullRecords(c *gin.Context) {
 	if !ok { return }
 	q := applyDeleteFilters(db.DB.Where("user_id = ?", targetID), c)
 	deleted := q.Delete(&models.FullRecord{}).RowsAffected
+	// 序號數快照（全握花費用）沒有日期欄位，只在「全部」或依團體／單曲刪除時一起刪；
+	// 依日期範圍刪的時候不動，不然會把範圍外的單曲花費也刪掉
+	if c.Query("date_from") == "" && c.Query("date_to") == "" {
+		sq := db.DB.Where("user_id = ?", targetID)
+		if grp := c.Query("group"); grp != "" {
+			sq = sq.Where(`"group" = ?`, grp)
+		}
+		if sn := c.Query("single_number"); sn != "" {
+			sq = sq.Where("single_number = ?", sn)
+		}
+		sq.Delete(&models.FullSerialCount{})
+	}
 	c.JSON(http.StatusOK, gin.H{"deleted": deleted})
 }
 

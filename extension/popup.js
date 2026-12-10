@@ -75,7 +75,98 @@ function fetchErrorMessage(json, fallback) {
   if (json?.error === 'extension_outdated') {
     return json.message || '同步工具版本過舊，請重新下載安裝最新版後再試'
   }
+  // 帳號綁定被擋（這個 Fortune 帳號已連結到別的 Tracker 帳號）或讀不到登入帳號，後端的訊息就是給使用者看的
+  if ((json?.error === 'account_bound_other' || json?.error === 'account_missing') && json.message) {
+    return json.message
+  }
   return fallback
+}
+
+// ─── Fortune 帳號辨識 ──────────────────────────────────────────────────────────
+// 一個 Fortune 帳號全站只能綁定一個 Fortune Tracker 帳號（後端 models.FortuneAccount），
+// 所以每次上傳都要帶「目前登入的是哪個 Fortune 帳號」。fortunemusic.jp 跟 forTUNE meets 是同一組
+// 會員帳號，兩邊都用登入 email 轉小寫後的 SHA-256 當識別，算出來的值會一樣；不送 email 原文，
+// 只另外送一個遮罩過的 email 讓使用者／管理者辨認是哪個帳號
+
+async function sha256Hex(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function makeAccount(email) {
+  const e = email.trim().toLowerCase()
+  const [user, domain] = e.split('@')
+  return { account_key: await sha256Hex(e), account_hint: `${user.slice(0, 1)}***@${domain}` }
+}
+
+const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
+
+// fortunemusic.jp：mypage 本身不顯示 email，要讀會員資訊頁（main.fortunemusic.jp，同一個登入狀態）的
+// 「メールアドレス」欄位。從 popup 直接 fetch（manifest 有 main.fortunemusic.jp 的 host 權限才會帶 cookie）
+async function getFortuneMusicEmail() {
+  let res
+  try {
+    res = await fetch('https://main.fortunemusic.jp/secure/cust/custShw.php?site=F', { credentials: 'include' })
+  } catch (e) {
+    return { error: '無法讀取 fortunemusic 會員資訊，請確認網路狀態後再試', tech: `custShw 連線失敗：${e.message}` }
+  }
+  if (!res.ok) return { error: '無法讀取 fortunemusic 會員資訊，請稍後再試', tech: `custShw HTTP ${res.status}` }
+  const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
+  let email = ''
+  // 欄位名稱（dt/th）是「メールアドレス」，值在下一個兄弟元素（dd/td）
+  for (const label of doc.querySelectorAll('dt, th')) {
+    if (!label.textContent.includes('メールアドレス')) continue
+    const value = (label.nextElementSibling?.textContent || '').trim()
+    if (EMAIL_RE.test(value)) { email = value; break }
+  }
+  if (!email) {
+    // 版面改了的備援：找文字剛好是一個 email 的元素
+    for (const el of doc.querySelectorAll('body dd, body td, body span, body p')) {
+      const t = el.textContent.trim()
+      if (el.children.length === 0 && EMAIL_RE.test(t)) { email = t; break }
+    }
+  }
+  if (!email) {
+    const loggedOut = !!doc.querySelector('input[type=password]')
+    return {
+      error: loggedOut ? '尚未登入 fortunemusic，請先在 fortunemusic.jp 登入後再試' : '無法辨識目前登入的 fortunemusic 帳號，請稍後再試',
+      tech:  `custShw 找不到 email（${loggedOut ? '登入頁' : '版面不符'}）`,
+    }
+  }
+  return { email }
+}
+
+// 先跟後端確認這個帳號能用（沒人綁定就綁給自己），被擋的話在開始抓取前就停下，不用跑完整段才知道
+async function claimAccount(backendUrl, scrapeToken, account) {
+  let res, json
+  try {
+    res  = await backendFetch(`${backendUrl}/scrape/account/claim`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ scrape_token: scrapeToken, ...account }),
+    })
+    json = await res.json()
+  } catch (e) {
+    return { error: '無法連線到伺服器，請稍後再試', tech: `account/claim 失敗：${e.message}` }
+  }
+  if (!res.ok) {
+    return { error: fetchErrorMessage(json, '確認 Fortune 帳號時發生錯誤，請稍後再試'), tech: `account/claim 失敗：HTTP ${res.status}，${json.error || ''}`.trim() }
+  }
+  return { account }
+}
+
+// 個握／花費／券面用：讀 fortunemusic.jp 目前登入的帳號並向後端確認，回傳 { account } 或 { error, tech }
+async function prepareFortuneMusicAccount(backendUrl, scrapeToken) {
+  const r = await getFortuneMusicEmail()
+  if (r.error) return r
+  return claimAccount(backendUrl, scrapeToken, await makeAccount(r.email))
+}
+
+// forTUNE meets 的 localStorage 值是 lscache 格式（JSON 字串，例 "\"abc@gmail.com\""）
+function parseLscacheString(raw) {
+  if (!raw) return ''
+  try { const v = JSON.parse(raw); if (typeof v === 'string') return v } catch {}
+  return String(raw).replace(/"/g, '')
 }
 
 // ─── 階段一：掃描申請列表，不進 detail page ──────────────────────────────────
@@ -624,6 +715,7 @@ scrapeBtn.addEventListener('click', async () => {
   let rateLimitRetries = 0
   const MAX_RATE_LIMIT_RETRIES = 3
   const allFailedEntries = []
+  let account = null
 
   try {
     // 分頁被關掉時自動重開（跟全握「開始全握抓取」同一套做法），不用使用者手動再點一次「同步」
@@ -634,7 +726,12 @@ scrapeBtn.addEventListener('click', async () => {
       tabs = [{ id: tabId }]
     }
 
-    while (true) {
+    updateProgress('個握抽選', 0, 0, '確認 fortunemusic 登入帳號...')
+    const acct = await prepareFortuneMusicAccount(backendUrl, scrapeToken)
+    if (acct.error) { errorMsg = acct.error; techError = acct.tech || acct.error }
+    else account = acct.account
+
+    while (!errorMsg) {
       if (isStopping) break
       updateProgress('個握抽選', 0, 0, `掃描第 ${page} 頁...`)
       const listResult = await chrome.scripting.executeScript({
@@ -686,7 +783,7 @@ scrapeBtn.addEventListener('click', async () => {
           const pushRes = await backendFetch(`${backendUrl}/scrape/push`, {
             method:  'POST',
             headers: { 'Content-Type': 'application/json' },
-            body:    JSON.stringify({ scrape_token: scrapeToken, records: detailData.records }),
+            body:    JSON.stringify({ scrape_token: scrapeToken, records: detailData.records, ...account }),
           })
           const pushJson = await pushRes.json()
           if (!pushRes.ok) { errorMsg = fetchErrorMessage(pushJson, '上傳紀錄時發生錯誤，請稍後再試'); techError = `push 失敗：HTTP ${pushRes.status}，${pushJson.error || ''}`.trim(); break }
@@ -739,7 +836,7 @@ scrapeBtn.addEventListener('click', async () => {
           const tRes = await backendFetch(`${backendUrl}/scrape/tickets/push`, {
             method:  'POST',
             headers: { 'Content-Type': 'application/json' },
-            body:    JSON.stringify({ scrape_token: scrapeToken, tickets: ticketData.tickets, unpaid_apply_seqs: ticketData.unpaidApplySeqs }),
+            body:    JSON.stringify({ scrape_token: scrapeToken, tickets: ticketData.tickets, unpaid_apply_seqs: ticketData.unpaidApplySeqs, ...account }),
           })
           if (!tRes.ok) ticketWarning = `券面保有数上傳失敗（HTTP ${tRes.status}），付款模擬的「已確定」張數可能不是最新`
           else if (ticketData.unpaidApplySeqs === null) ticketWarning = "「お支払い方法の未登録一覧」讀取失敗，付款模擬的未付款單可能不是最新"
@@ -1094,10 +1191,27 @@ fullScrapeBtn.addEventListener('click', async () => {
   const MAX_EMPTY    = 3
   let errorMsg = '', techError = ''
 
+  // 目前 forTUNE meets 登入的帳號（lscache-userId 就是登入 email，跟 fortunemusic.jp 是同一組帳號）。
+  // 在抓資料的同一個分頁現讀，保證跟抓到的資料是同一個帳號；全握 order_id 不含帳號資訊，
+  // 後端要靠這個分開同一個使用者底下不同 Fortune 帳號的資料
+  let account = null, meetsEmail = ''
+  try {
+    const r = await chrome.scripting.executeScript({ target: { tabId }, func: () => localStorage.getItem('lscache-userId') })
+    meetsEmail = parseLscacheString(r[0]?.result).trim().toLowerCase()
+  } catch {}
+  if (!EMAIL_RE.test(meetsEmail)) {
+    errorMsg  = '無法辨識目前登入的 forTUNE meets 帳號，請在 ticket.fortunemeets.app 重新登入後再點「全握同步」'
+    techError = `lscache-userId 不是 email：${meetsEmail.slice(0, 40)}`
+  } else {
+    const claimed = await claimAccount(backendUrl, scrapeToken, await makeAccount(meetsEmail))
+    if (claimed.error) { errorMsg = claimed.error; techError = claimed.tech || claimed.error }
+    else account = claimed.account
+  }
+
   // 抓取順序依發售日期（後台「單曲名稱」登記的 titles.release_date），沒有日期的放最後；
   // 取日期失敗不影響抓取，只是退回原本順序（單曲由小到大，專輯最後）
   let releaseDates = null
-  if (endNum > 0) {
+  if (endNum > 0 && !errorMsg) {
     try {
       const res = await backendFetch(`${backendUrl}/scrape/full/release-dates`, {
         method:  'POST',
@@ -1116,7 +1230,7 @@ fullScrapeBtn.addEventListener('click', async () => {
 
   try {
     for (const target of targets) {
-      if (isStopping) break
+      if (isStopping || errorMsg) break
 
       const artistEvent = `${group}_${target.eventKey}`
       const isOpenEndedSingle = endNum === 0 && target.singleNumber > 0
@@ -1146,7 +1260,7 @@ fullScrapeBtn.addEventListener('click', async () => {
                 headers: { 'x-artist-event': event, 'Authorization': `Bearer ${token}` },
               })
               const body = await res.text()
-              return { status: res.status, body }
+              return { status: res.status, body, user: localStorage.getItem('lscache-userId') }
             } catch (e) {
               return { status: 0, body: e.message }
             }
@@ -1183,6 +1297,11 @@ fullScrapeBtn.addEventListener('click', async () => {
         techError = `API 錯誤：500（${artistEvent}）\n${apiResult.body.slice(0, 200)}`
         break
       }
+      // 抓到一半在分頁裡換了帳號登入：這筆資料已經不是開始時確認過的帳號，不能用舊的帳號身分上傳
+      if (apiResult.user != null && parseLscacheString(apiResult.user).trim().toLowerCase() !== meetsEmail) {
+        errorMsg = techError = 'forTUNE meets 登入帳號在抓取途中變更，已停止。請重新點「開始全握抓取」'
+        break
+      }
       if (apiResult.status !== 200) {
         errorMsg = `全握服務回應異常（${artistEvent}），請稍後再試`
         techError = `API 錯誤：${apiResult.status}（${artistEvent}）\n${apiResult.body.slice(0, 200)}`
@@ -1194,19 +1313,33 @@ fullScrapeBtn.addEventListener('click', async () => {
       if (data.error) { errorMsg = '全握 API 回傳錯誤，請稍後再試'; techError = data.message || 'API 錯誤'; break }
 
       const results = data.results || []
-      if (results.length === 0) {
+      // 登錄過的序號：used = 已拿去應募、unused = 已登錄還沒應募，全握花費用 used + unused 的總數 × 單價計算。
+      // 只算類型是「応募シリアル」的（一組就是一張買了的 CD）；「１次応募者優先応募シリアル」是一次抽選落選後
+      // 網站另外給的再抽選機會，不是另外花錢買的，不能算進花費。只送筆數，不送序號本身
+      const isPaidSerial = s => toHalf(s?.type || '').trim() === '応募シリアル'
+      const usedCount    = (data.used   || []).filter(isPaidSerial).length
+      const unusedCount  = (data.unused || []).filter(isPaidSerial).length
+      if (results.length === 0 && usedCount + unusedCount === 0) {
         markEmpty()
         continue
       }
       if (isOpenEndedSingle) emptyStreak = 0
 
-      const records = parseFullApiResults(results, target, group)
-      const prizes  = parsePrizeResults(results, group, target.singleNumber)
-      if (records.length > 0 || prizes.length > 0) {
+      const records = results.length > 0 ? parseFullApiResults(results, target, group) : []
+      const prizes  = results.length > 0 ? parsePrizeResults(results, group, target.singleNumber) : []
+      const serials = [{
+        group,
+        single_number: target.singleNumber,
+        single_name:   target.singleName,
+        event_key:     target.eventKey,
+        used_count:    usedCount,
+        unused_count:  unusedCount,
+      }]
+      {
         const pushRes = await backendFetch(`${backendUrl}/scrape/full/push`, {
           method:  'POST',
           headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify({ scrape_token: scrapeToken, records, prizes }),
+          body:    JSON.stringify({ scrape_token: scrapeToken, records, prizes, serials, ...account }),
         })
         const pushJson = await pushRes.json()
         if (!pushRes.ok) { errorMsg = fetchErrorMessage(pushJson, '上傳紀錄時發生錯誤，請稍後再試'); techError = `full/push 失敗：HTTP ${pushRes.status}，${pushJson.error || ''}`.trim(); break }
@@ -1492,6 +1625,7 @@ purchaseScrapeBtn.addEventListener('click', async () => {
   const allFailedEntries = []
   let rateLimitRetries = 0
   const MAX_RATE_LIMIT_RETRIES = 3
+  let account = null
 
   try {
     // 分頁被關掉時自動重開（跟全握「開始全握抓取」同一套做法），不用使用者手動再點一次「同步」
@@ -1502,9 +1636,14 @@ purchaseScrapeBtn.addEventListener('click', async () => {
       tabs = [{ id: tabId }]
     }
 
+    updateProgress('個握花費', 0, 0, '確認 fortunemusic 登入帳號...')
+    const acct = await prepareFortuneMusicAccount(backendUrl, scrapeToken)
+    if (acct.error) { errorMsg = acct.error; techError = acct.tech || acct.error }
+    else account = acct.account
+
     // 階段一：掃描所有列表頁（不做任何 detail fetch）
     const allEntries = []
-    while (true) {
+    while (!errorMsg) {
       if (isStopping) break
       updateProgress('個握花費', 0, 0, `掃描列表第 ${page} 頁...（已收集 ${allEntries.length} 筆）`)
       const listResult = await chrome.scripting.executeScript({
@@ -1583,7 +1722,7 @@ purchaseScrapeBtn.addEventListener('click', async () => {
             const pushRes = await backendFetch(`${backendUrl}/scrape/purchases/push`, {
               method:  'POST',
               headers: { 'Content-Type': 'application/json' },
-              body:    JSON.stringify({ scrape_token: scrapeToken, purchases: detailData.purchases }),
+              body:    JSON.stringify({ scrape_token: scrapeToken, purchases: detailData.purchases, ...account }),
             })
             const pushJson = await pushRes.json()
             if (!pushRes.ok) {
@@ -1747,7 +1886,11 @@ refetchBtn.addEventListener('click', async () => {
   const allFailedEntries = []
 
   try {
-    for (let i = 0; i < entries.length; i += BATCH) {
+    const acct = await prepareFortuneMusicAccount(backendUrl, scrapeToken)
+    if (acct.error) { errorMsg = acct.error; techError = acct.tech || acct.error }
+    const account = acct.account
+
+    for (let i = 0; !errorMsg && i < entries.length; i += BATCH) {
       if (isStopping) break
       const batch = entries.slice(i, i + BATCH)
 
@@ -1767,7 +1910,7 @@ refetchBtn.addEventListener('click', async () => {
         const pushRes = await backendFetch(`${backendUrl}/scrape/push`, {
           method:  'POST',
           headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify({ scrape_token: scrapeToken, records: detailData.records }),
+          body:    JSON.stringify({ scrape_token: scrapeToken, records: detailData.records, ...account }),
         })
         const pushJson = await pushRes.json()
         if (!pushRes.ok) { errorMsg = fetchErrorMessage(pushJson, '上傳紀錄時發生錯誤，請稍後再試'); techError = `push 失敗：HTTP ${pushRes.status}，${pushJson.error || ''}`.trim(); break }
@@ -1934,7 +2077,11 @@ refetchPurchaseBtn.addEventListener('click', async () => {
   const allFailedEntries = []
 
   try {
-    for (let i = 0; i < entries.length; i++) {
+    const acct = await prepareFortuneMusicAccount(backendUrl, scrapeToken)
+    if (acct.error) { errorMsg = acct.error; techError = acct.tech || acct.error }
+    const account = acct.account
+
+    for (let i = 0; !errorMsg && i < entries.length; i++) {
       if (isStopping) break
 
       updateProgress('補抓個握花費遺漏', i, entries.length,
@@ -1952,7 +2099,7 @@ refetchPurchaseBtn.addEventListener('click', async () => {
         const pushRes = await backendFetch(`${backendUrl}/scrape/purchases/push`, {
           method:  'POST',
           headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify({ scrape_token: scrapeToken, purchases: detailData.purchases }),
+          body:    JSON.stringify({ scrape_token: scrapeToken, purchases: detailData.purchases, ...account }),
         })
         const pushJson = await pushRes.json()
         if (!pushRes.ok) { errorMsg = fetchErrorMessage(pushJson, '上傳花費記錄時發生錯誤，請稍後再試'); techError = `purchases/push 失敗：HTTP ${pushRes.status}，${pushJson.error || ''}`.trim(); break }

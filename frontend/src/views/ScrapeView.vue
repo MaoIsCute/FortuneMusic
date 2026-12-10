@@ -42,6 +42,19 @@
         <p>抓取完成後，點「個握 ▾ → 個握分析」就能看到你的統計資料了。</p>
       </div>
     </div>
+
+    <!-- 已連結的 Fortune 帳號：同步時自動綁定，一個 Fortune 帳號只能連結一個 Fortune Tracker 帳號 -->
+    <div class="setup-card accounts-card">
+      <h2 class="accounts-title">已連結的 Fortune 帳號</h2>
+      <p v-if="fortuneAccounts.length === 0" class="desc">還沒有。用同步工具同步一次，就會自動連結目前登入的 Fortune 帳號。</p>
+      <ul v-else class="accounts-list">
+        <li v-for="a in fortuneAccounts" :key="a.id">{{ a.hint || '（未知帳號）' }}</li>
+      </ul>
+      <p class="accounts-note">
+        有多個 Fortune 帳號的話，在 fortunemusic.jp／forTUNE meets 換成另一個帳號登入後再同步一次，資料會合併顯示。
+        每個 Fortune 帳號只能連結一個 Fortune Tracker 帳號，已被其他人連結的帳號無法同步，需要轉移請聯絡管理者。
+      </p>
+    </div>
   </div>
 </template>
 
@@ -56,7 +69,7 @@ function copy() {
   copied.value = true
   setTimeout(() => { copied.value = false }, 2000)
 }
-import { getScrapeToken, getStatus } from '../api/index'
+import { getScrapeToken, getStatus, getMyFortuneAccounts } from '../api/index'
 
 const EXTENSION_ID = 'gdclpkfeiocedicokoenhconeoocigeh'
 
@@ -77,7 +90,10 @@ const outdated = computed(() =>
   installedVersion.value && latestVersion.value && parseFloat(installedVersion.value) < parseFloat(latestVersion.value)
 )
 
+const fortuneAccounts = ref([])
+
 onMounted(async () => {
+  getMyFortuneAccounts().then(res => { fortuneAccounts.value = res.data ?? [] }).catch(() => {})
   installedVersion.value = await getExtensionVersion()
   if (!installedVersion.value) return
   try {
@@ -204,4 +220,10 @@ html.dark .update-banner { background: #451a03; border-color: #78350f; color: #f
 }
 .hint-box p { margin: 0; }
 html.dark .hint-box { background: #14532d; border-color: #166534; color: #bbf7d0; }
+.accounts-card { margin-top: 20px; padding: 24px 32px; gap: 10px; }
+.accounts-title { font-size: 16px; font-weight: 600; margin: 0; }
+.accounts-list { margin: 0; padding-left: 18px; font-size: 14px; }
+.accounts-note { margin: 0; font-size: 12px; color: #888; line-height: 1.6; }
+html.dark .setup-card { background: #1e2030; }
+html.dark .desc { color: #b8bdcc; }
 </style>

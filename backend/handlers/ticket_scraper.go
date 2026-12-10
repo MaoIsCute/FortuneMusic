@@ -38,6 +38,7 @@ func PushTicketHoldings(c *gin.Context) {
 		// nil = 擴充功能沒讀到未付款清單（讀取失敗或舊版），維持資料庫原狀不覆蓋；
 		// 空陣列 = 讀到了、確實沒有未付款的單，要清空
 		UnpaidApplySeqs *[]string `json:"unpaid_apply_seqs"`
+		fortuneAccountInput
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 scrape_token 與 tickets"})
@@ -49,7 +50,13 @@ func PushTicketHoldings(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "無效的 scrape token"})
 		return
 	}
+	accountKey, ok := bindFortuneAccount(c, user.ID, req.fortuneAccountInput)
+	if !ok {
+		return
+	}
 
+	// 券面／未付款清單是「每個 Fortune 帳號」各自一份快照，整份覆蓋時只刪這個帳號的，
+	// 不能把同一個使用者其他帳號的也刪掉；還沒歸屬帳號的舊快照一併刪掉（由這次的新快照取代）
 	now := time.Now()
 	singles, slots := 0, 0
 	err := db.DB.Transaction(func(tx *gorm.DB) error {
@@ -59,7 +66,7 @@ func PushTicketHoldings(c *gin.Context) {
 			if t.Group == "" || t.SingleNumber <= 0 {
 				continue
 			}
-			if err := tx.Where(`user_id = ? AND "group" = ? AND single_number = ?`, user.ID, t.Group, t.SingleNumber).
+			if err := accountRowFilter(tx.Where(`user_id = ? AND "group" = ? AND single_number = ?`, user.ID, t.Group, t.SingleNumber), accountKey).
 				Delete(&models.TicketHolding{}).Error; err != nil {
 				return err
 			}
@@ -67,6 +74,7 @@ func PushTicketHoldings(c *gin.Context) {
 			for _, s := range t.Slots {
 				rows = append(rows, models.TicketHolding{
 					UserID:       user.ID,
+					AccountKey:   accountKey,
 					Group:        t.Group,
 					SingleNumber: t.SingleNumber,
 					SingleName:   t.SingleName,
@@ -89,13 +97,13 @@ func PushTicketHoldings(c *gin.Context) {
 		}
 
 		if req.UnpaidApplySeqs != nil {
-			if err := tx.Where("user_id = ?", user.ID).Delete(&models.UnpaidApply{}).Error; err != nil {
+			if err := accountRowFilter(tx.Where("user_id = ?", user.ID), accountKey).Delete(&models.UnpaidApply{}).Error; err != nil {
 				return err
 			}
 			unpaid := make([]models.UnpaidApply, 0, len(*req.UnpaidApplySeqs))
 			for _, seq := range *req.UnpaidApplySeqs {
 				if seq != "" {
-					unpaid = append(unpaid, models.UnpaidApply{UserID: user.ID, ApplySeq: seq, ScrapedAt: now})
+					unpaid = append(unpaid, models.UnpaidApply{UserID: user.ID, AccountKey: accountKey, ApplySeq: seq, ScrapedAt: now})
 				}
 			}
 			if len(unpaid) > 0 {

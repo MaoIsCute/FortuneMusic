@@ -57,12 +57,15 @@ func Setup(cfg *config.Config) *gin.Engine {
 		scrape.POST("/purchases/push", handlers.PushPurchases)
 		scrape.POST("/tickets/push", handlers.PushTicketHoldings)
 		scrape.POST("/log", handlers.PushScrapeLog)
+		scrape.POST("/account/claim", handlers.ClaimFortuneAccount)
 	}
 
 	api := r.Group("/api", middleware.AuthRequired(cfg), middleware.ImpersonateMiddleware(cfg.AdminEmail))
 	{
 		api.GET("/me", handlers.GetMe)
 		api.GET("/admin/users", handlers.GetAdminUsers)
+		api.DELETE("/admin/fortune-accounts/:id", handlers.DeleteFortuneAccount)
+		api.GET("/fortune-accounts", handlers.GetMyFortuneAccounts)
 		api.GET("/admin/users/:id/records/preview", handlers.PreviewUserRecords)
 		api.GET("/admin/users/:id/full-records/preview", handlers.PreviewUserFullRecords)
 		api.GET("/admin/users/:id/purchases/preview", handlers.PreviewUserPurchases)

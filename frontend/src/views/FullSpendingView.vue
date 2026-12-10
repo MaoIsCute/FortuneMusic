@@ -1,7 +1,7 @@
 <template>
   <div class="page">
-    <h1 class="page-title">💰 全握花費（預估）</h1>
-    <p class="page-subtitle">依「應募口數 × 單曲單價」回推估算，不是網站上抓得到的實際花費金額</p>
+    <h1 class="page-title">💰 全握花費</h1>
+    <p class="page-subtitle">依「實際登錄的序號數（已應募＋未應募）× 單曲單價」計算；還沒有序號資料的單曲暫以應募口數估算</p>
 
     <template v-if="loaded">
     <ErrorState v-if="loadFailed" />
@@ -11,11 +11,19 @@
     <div class="stats-row">
       <el-card class="stat-card">
         <div class="stat-num">¥{{ overall.totalCost.toLocaleString() }}</div>
-        <div class="stat-label">總預估花費</div>
+        <div class="stat-label">總花費</div>
+      </el-card>
+      <el-card class="stat-card">
+        <div class="stat-num">{{ overall.totalSerial.toLocaleString() }}</div>
+        <div class="stat-label">登錄序號數</div>
       </el-card>
       <el-card class="stat-card">
         <div class="stat-num">{{ overall.totalApplied.toLocaleString() }}</div>
         <div class="stat-label">總應募口數</div>
+      </el-card>
+      <el-card class="stat-card" v-if="overall.appliedBasisCount > 0">
+        <div class="stat-num warn">{{ overall.appliedBasisCount }}</div>
+        <div class="stat-label">以口數估算的單曲</div>
       </el-card>
       <el-card class="stat-card" v-if="overall.unpricedCount > 0">
         <div class="stat-num warn">{{ overall.unpricedCount }}</div>
@@ -23,7 +31,10 @@
       </el-card>
     </div>
 
-    <div class="hint-text">💡 標示「未登記價格」的單曲不計入預估花費（避免顯示 ¥0 誤以為免費），可請管理者在後台補登該單曲的單價級距。</div>
+    <div class="hint-text">
+      💡 一組序號就是一張買了的 CD，還沒拿去應募的序號一樣算進花費。標示「口數估算」的單曲還沒有序號資料，用同步工具重新做一次全握同步就會改用序號計算。<br>
+      標示「未登記價格」的單曲不計入花費（避免顯示 ¥0 誤以為免費），可請管理者在後台補登該單曲的單價級距。
+    </div>
 
     <!-- 依單曲（樹狀） -->
     <el-card class="section">
@@ -36,7 +47,7 @@
           <template #title>
             <div class="tree-title group-title">
               <span class="tree-name" :style="{ color: GROUP_COLORS[g.group] }">{{ groupLabel(g.group) }}</span>
-              <span class="tree-meta">¥{{ g.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; {{ g.applied_count }}口</span>
+              <span class="tree-meta">¥{{ g.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; 序號 {{ g.serial_count }} &nbsp;/&nbsp; {{ g.applied_count }}口</span>
             </div>
           </template>
 
@@ -45,10 +56,14 @@
             <el-collapse-item v-for="s in g.singles" :key="s.single_number" :name="s.single_number">
               <template #title>
                 <div class="tree-title">
-                  <span class="tree-name" :style="{ color: GROUP_COLORS[g.group] }">{{ formatSingle(s.single_name) || `第${s.single_number}單` }}</span>
+                  <span class="tree-name" :style="{ color: GROUP_COLORS[g.group] }">{{ formatSingle(s.single_name) || (s.single_number ? `第${s.single_number}單` : '專輯') }}</span>
                   <span class="tree-meta">
                     <span v-if="!s.has_price" class="unpriced-badge">未登記價格</span>
-                    <template v-else>¥{{ s.estimated_cost.toLocaleString() }} ({{ s.unit_price.toLocaleString() }}/口) &nbsp;/&nbsp; </template>
+                    <template v-else-if="s.cost_basis === 'serial'">¥{{ s.estimated_cost.toLocaleString() }} ({{ s.unit_price.toLocaleString() }}/張) &nbsp;/&nbsp; </template>
+                    <template v-else><span class="unpriced-badge">口數估算</span>¥{{ s.estimated_cost.toLocaleString() }} ({{ s.unit_price.toLocaleString() }}/口) &nbsp;/&nbsp; </template>
+                    <template v-if="s.cost_basis === 'serial'">
+                      序號 {{ s.serial_count }}（已應募 {{ s.used_count }}・未應募 {{ s.unused_count }}） &nbsp;/&nbsp;
+                    </template>
                     {{ s.applied_count }}口
                   </span>
                 </div>
@@ -61,7 +76,7 @@
                     <div class="tree-title round-title">
                       <span class="tree-name">{{ formatRound(r.lottery_round) }}</span>
                       <span class="tree-meta">
-                        <template v-if="s.has_price">¥{{ r.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; </template>
+                        <template v-if="s.has_price && s.cost_basis !== 'serial'">¥{{ r.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; </template>
                         {{ r.applied_count }}口
                       </span>
                     </div>
@@ -69,9 +84,12 @@
 
                   <!-- 成員層 -->
                   <div v-for="(m, i) in r.members" :key="`${m.member_name}:${i}`" class="member-row">
-                    <span class="member-name" :style="{ color: GROUP_COLORS[g.group], fontWeight: 500 }">{{ m.member_name }}</span>
+                    <span class="member-left">
+                      <span class="member-name" :style="{ color: GROUP_COLORS[g.group], fontWeight: 500 }">{{ m.member_name }}</span>
+                      <span class="member-slot">{{ formatSlot(m) }}</span>
+                    </span>
                     <span class="member-meta">
-                      <template v-if="s.has_price">¥{{ m.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; </template>
+                      <template v-if="s.has_price && s.cost_basis !== 'serial'">¥{{ m.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; </template>
                       {{ m.applied_count }}口
                     </span>
                   </div>
@@ -106,15 +124,17 @@ function groupLabel(g) {
 const isEmpty = computed(() => loaded.value && tree.value.length === 0)
 
 const overall = computed(() => {
-  let totalCost = 0, totalApplied = 0, unpricedCount = 0
+  let totalCost = 0, totalApplied = 0, totalSerial = 0, unpricedCount = 0, appliedBasisCount = 0
   for (const g of tree.value) {
     totalCost += g.estimated_cost
     totalApplied += g.applied_count
+    totalSerial += g.serial_count ?? 0
     for (const s of g.singles) {
       if (!s.has_price) unpricedCount++
+      if (s.cost_basis !== 'serial') appliedBasisCount++
     }
   }
-  return { totalCost, totalApplied, unpricedCount }
+  return { totalCost, totalApplied, totalSerial, unpricedCount, appliedBasisCount }
 })
 
 function formatSingle(name) {
@@ -122,6 +142,20 @@ function formatSingle(name) {
     .replace(/(\d+)(?:st|nd|rd|th)シングル/, (_, n) => `${n}單`)
     .replace(/(\d+)(?:st|nd|rd|th)アルバム/, (_, n) => `${n}專`)
     .replace(/^アルバム/, '專輯')
+}
+
+// 「2026/12/19（土） 第2部 @幕張メッセ」；線上場次沒有場地，標「線上」
+const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土']
+function formatSlot(m) {
+  const parts = []
+  if (m.event_date) {
+    const d = new Date(m.event_date.replace(/\//g, '-') + 'T00:00:00')
+    parts.push(isNaN(d) ? m.event_date : `${m.event_date}（${WEEKDAYS[d.getDay()]}）`)
+  }
+  if (m.session) parts.push(m.session)
+  if (m.event_type === '線上') parts.push('線上')
+  else if (m.venue) parts.push(`@${m.venue}`)
+  return parts.join(' ')
 }
 
 function formatRound(round) {
@@ -189,5 +223,8 @@ html.dark .unpriced-badge { background: #78350f; color: #fde68a; }
 }
 .member-row:last-child { border-bottom: none; }
 .member-name { color: #333; }
+.member-left { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.member-slot { color: #888; font-size: 12px; }
+html.dark .member-slot { color: #9aa3b5; }
 .member-meta { color: #888; }
 </style>

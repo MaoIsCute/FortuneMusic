@@ -15,6 +15,19 @@
         <el-table-column prop="full_record_count" label="全握筆數" min-width="80" />
         <el-table-column prop="sign_event_count" label="簽名會筆數" min-width="90" />
         <el-table-column prop="prize_count" label="商品抽選筆數" min-width="100" />
+        <el-table-column label="Fortune 帳號" min-width="190">
+          <template #default="{ row }">
+            <div v-if="!row.fortune_accounts?.length" class="muted">—</div>
+            <div v-for="a in row.fortune_accounts" :key="a.id" class="fa-row">
+              <span>{{ a.hint || '（未知）' }}</span>
+              <template v-if="confirmingId === a.id">
+                <el-button size="small" type="danger" link @click="unbind(a)">確定解除</el-button>
+                <el-button size="small" link @click="confirmingId = null">取消</el-button>
+              </template>
+              <el-button v-else size="small" type="danger" link @click="confirmingId = a.id">解除綁定</el-button>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="最後同步" min-width="160">
           <template #default="{ row }">
             {{ row.last_scraped ? row.last_scraped.replace('T', ' ').slice(0, 16) : '—' }}
@@ -34,7 +47,7 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getAdminUsers } from '../api/index'
+import { getAdminUsers, deleteFortuneAccount } from '../api/index'
 import { useImpersonateStore } from '../stores/impersonate'
 import { useDataStore } from '../stores/data'
 
@@ -42,6 +55,19 @@ const router = useRouter()
 const impersonateStore = useImpersonateStore()
 const dataStore = useDataStore()
 const users = ref([])
+const confirmingId = ref(null)
+
+// 解除某個 Fortune 帳號的綁定：已經抓進來的資料留在原使用者底下不動，之後誰先用這個 Fortune 帳號同步就綁給誰
+async function unbind(account) {
+  confirmingId.value = null
+  try {
+    await deleteFortuneAccount(account.id)
+    ElMessage.success(`已解除 ${account.hint || '此帳號'} 的綁定`)
+    await loadUsers()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '解除綁定失敗')
+  }
+}
 
 function viewAs(user) {
   impersonateStore.start(user)
@@ -67,6 +93,8 @@ onMounted(loadUsers)
 <style scoped>
 .page { background: #f5f7fa; min-height: 100vh; }
 :deep(.el-table .cell) { white-space: nowrap; }
+.fa-row { display: flex; align-items: center; gap: 6px; }
+.muted { color: #9ca3af; }
 .card {
   border-radius: 10px;
   border: 1px solid #e5e7eb;

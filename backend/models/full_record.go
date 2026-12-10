@@ -7,6 +7,9 @@ type FullRecord struct {
 	UserID       uint   `gorm:"index;not null" json:"user_id"`
 	User         User   `gorm:"foreignKey:UserID" json:"-"`
 	OrderID      string `gorm:"index" json:"order_id"`
+	// AccountKey 是哪個 Fortune 帳號抓的（見 FortuneAccount）。order_id 本身不含帳號資訊，同一個 Tracker
+	// 使用者的兩個 Fortune 帳號抽到同一場同一成員同一抽時 order_id 會一樣，要靠這欄分開；舊資料是空字串
+	AccountKey string `gorm:"not null;default:''" json:"-"`
 	Group        string `json:"group"`
 	SingleNumber int    `json:"single_number"`
 	SingleName   string `json:"single_name"`

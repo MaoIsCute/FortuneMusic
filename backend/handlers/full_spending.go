@@ -95,6 +95,10 @@ func DeletePriceTier(c *gin.Context) {
 
 type fullSpendingMember struct {
 	MemberName    string `json:"member_name"`
+	EventDate     string `json:"event_date"`
+	Session       string `json:"session"`
+	EventType     string `json:"event_type"` // 実体 / 線上
+	Venue         string `json:"venue"`
 	AppliedCount  int    `json:"applied_count"`
 	EstimatedCost int    `json:"estimated_cost"`
 }
@@ -105,33 +109,64 @@ type fullSpendingRound struct {
 	Members       []fullSpendingMember `json:"members"`
 }
 type fullSpendingSingle struct {
-	SingleNumber  int                 `json:"single_number"`
-	SingleName    string              `json:"single_name"`
-	UnitPrice     int                 `json:"unit_price"`
-	HasPrice      bool                `json:"has_price"`
-	AppliedCount  int                 `json:"applied_count"`
+	SingleNumber int    `json:"single_number"`
+	SingleName   string `json:"single_name"`
+	UnitPrice    int    `json:"unit_price"`
+	HasPrice     bool   `json:"has_price"`
+	AppliedCount int    `json:"applied_count"`
+	// SerialCount 是實際登錄的序號數（used + unused，見 models.FullSerialCount）；
+	// CostBasis 是這張單的花費用什麼算的："serial"（序號數 × 單價）或 "applied"（還沒有序號資料，退回應募口數 × 單價）
+	SerialCount   int                 `json:"serial_count"`
+	UsedCount     int                 `json:"used_count"`
+	UnusedCount   int                 `json:"unused_count"`
+	CostBasis     string              `json:"cost_basis"`
 	EstimatedCost int                 `json:"estimated_cost"`
 	Rounds        []fullSpendingRound `json:"rounds"`
 }
 type fullSpendingGroup struct {
 	Group         string               `json:"group"`
 	AppliedCount  int                  `json:"applied_count"`
+	SerialCount   int                  `json:"serial_count"`
 	EstimatedCost int                  `json:"estimated_cost"`
 	Singles       []fullSpendingSingle `json:"singles"`
 }
 
-// GetFullSpendingTree 全握「預估花費」——網站本身抓不到全握的實際購買金額（不像個握花費有
-// entry_detail 可以爬到真正的訂單明細），只能用「應募口數 × 登記的單曲單價」回推估算，
-// 不是真實花費金額，前端要清楚標示這是預估值。單曲沒有登記過價格時 HasPrice 為 false，
-// EstimatedCost 維持 0，不計入上層加總（避免用 0 元誤導使用者以為真的免費）。
-// pending（抽選中）的記錄一樣要算，因為應募當下就已經付錢參加抽選，跟有沒有開獎無關。
+// GetFullSpendingTree 全握花費。單曲層的花費 = 實際登錄的序號數（history2 的 used + unused）× 單曲單價：
+// 一組序號就是一張買了的 CD，沒拿去應募的序號（unused）一樣花了錢，所以比「應募口數 × 單價」準。
+// 還沒有序號資料的單曲（擴充功能 3.3 之前抓的、還沒重新同步）退回用應募口數估算，CostBasis 標示是哪一種。
+// 抽次／成員層沒有序號的細分資料，只顯示應募口數（花費欄位維持口數估算，前端只在 applied 模式顯示）。
+// 單曲沒有登記過價格時 HasPrice 為 false，EstimatedCost 維持 0，不計入上層加總（避免用 0 元誤導使用者以為真的免費）。
 func GetFullSpendingTree(c *gin.Context) {
 	userID := getUserID(c)
 
 	var records []models.FullRecord
+	// 同一抽次底下依 日期 → 部 → 成員 排，展開時看得出每一列是哪一場的第幾部
+	// （event_date 已補零成 YYYY/MM/DD，字串排序就是日期先後；部數是「第N部」，10 部以上才會排錯，目前沒有）
 	db.DB.Where("user_id = ?", userID).
-		Order("single_number DESC, lottery_round ASC, member_name ASC").
+		Order("single_number DESC, lottery_round ASC, event_date ASC, session ASC, member_name ASC").
 		Find(&records)
+
+	// 序號數依 (group, single_number) 加總：同一個使用者可能綁定多個 Fortune 帳號，各帳號各有一份快照。
+	// 專輯的 single_number 都是 0，同一團體目前只有一張全握專輯，所以這樣併還不會混到（見 CLAUDE.md #140）
+	type serialAgg struct {
+		used, unused int
+		name         string
+	}
+	type singleKey struct {
+		group string
+		num   int
+	}
+	var serialRows []models.FullSerialCount
+	db.DB.Where("user_id = ?", userID).Find(&serialRows)
+	serials := map[singleKey]*serialAgg{}
+	for _, s := range serialRows {
+		k := singleKey{s.Group, s.SingleNumber}
+		if serials[k] == nil {
+			serials[k] = &serialAgg{name: s.SingleName}
+		}
+		serials[k].used += s.UsedCount
+		serials[k].unused += s.UnusedCount
+	}
 
 	priceTiers := loadPriceTiersByGroup()
 
@@ -140,27 +175,31 @@ func GetFullSpendingTree(c *gin.Context) {
 	singleOrder := map[string][]int{}
 	singleMap := map[string]map[int]*fullSpendingSingle{}
 
-	for _, r := range records {
-		g := r.Group
+	ensureSingle := func(g string, num int, name string) *fullSpendingSingle {
 		if _, ok := groupMap[g]; !ok {
 			groupMap[g] = &fullSpendingGroup{Group: g}
 			groupOrder = append(groupOrder, g)
 			singleOrder[g] = []int{}
 			singleMap[g] = map[int]*fullSpendingSingle{}
 		}
-		grp := groupMap[g]
-
-		if _, ok := singleMap[g][r.SingleNumber]; !ok {
-			price, hasPrice := resolveUnitPrice(priceTiers, g, r.SingleNumber)
-			singleMap[g][r.SingleNumber] = &fullSpendingSingle{
-				SingleNumber: r.SingleNumber,
-				SingleName:   r.SingleName,
+		if _, ok := singleMap[g][num]; !ok {
+			price, hasPrice := resolveUnitPrice(priceTiers, g, num)
+			singleMap[g][num] = &fullSpendingSingle{
+				SingleNumber: num,
+				SingleName:   name,
 				UnitPrice:    price,
 				HasPrice:     hasPrice,
+				Rounds:       []fullSpendingRound{},
 			}
-			singleOrder[g] = append(singleOrder[g], r.SingleNumber)
+			singleOrder[g] = append(singleOrder[g], num)
 		}
-		single := singleMap[g][r.SingleNumber]
+		return singleMap[g][num]
+	}
+
+	for _, r := range records {
+		g := r.Group
+		single := ensureSingle(g, r.SingleNumber, r.SingleName)
+		grp := groupMap[g]
 
 		cost := 0
 		if single.HasPrice {
@@ -170,7 +209,6 @@ func GetFullSpendingTree(c *gin.Context) {
 		single.AppliedCount += r.AppliedCount
 		single.EstimatedCost += cost
 		grp.AppliedCount += r.AppliedCount
-		grp.EstimatedCost += cost
 
 		var round *fullSpendingRound
 		for i := range single.Rounds {
@@ -187,16 +225,47 @@ func GetFullSpendingTree(c *gin.Context) {
 		round.EstimatedCost += cost
 		round.Members = append(round.Members, fullSpendingMember{
 			MemberName:    r.MemberName,
+			EventDate:     r.EventDate,
+			Session:       r.Session,
+			EventType:     r.EventType,
+			Venue:         r.Venue,
 			AppliedCount:  r.AppliedCount,
 			EstimatedCost: cost,
 		})
 	}
 
+	// 有序號、但完全沒有應募紀錄的活動（序號都還沒拿去應募）也要列出來，它一樣花了錢
+	for k, s := range serials {
+		ensureSingle(k.group, k.num, s.name)
+	}
+
 	result := make([]fullSpendingGroup, 0, len(groupOrder))
 	for _, g := range groupOrder {
 		grp := groupMap[g]
+		// 單曲號新的在前、專輯（0）最後；應募紀錄本來就是這個順序，補進來的序號活動要重排
+		sort.SliceStable(singleOrder[g], func(i, j int) bool {
+			a, b := singleOrder[g][i], singleOrder[g][j]
+			if (a == 0) != (b == 0) {
+				return b == 0
+			}
+			return a > b
+		})
 		for _, sn := range singleOrder[g] {
-			grp.Singles = append(grp.Singles, *singleMap[g][sn])
+			single := singleMap[g][sn]
+			if s, ok := serials[singleKey{g, sn}]; ok {
+				single.UsedCount, single.UnusedCount = s.used, s.unused
+				single.SerialCount = s.used + s.unused
+				single.CostBasis = "serial"
+				single.EstimatedCost = 0
+				if single.HasPrice {
+					single.EstimatedCost = single.SerialCount * single.UnitPrice
+				}
+			} else {
+				single.CostBasis = "applied"
+			}
+			grp.SerialCount += single.SerialCount
+			grp.EstimatedCost += single.EstimatedCost
+			grp.Singles = append(grp.Singles, *single)
 		}
 		result = append(result, *grp)
 	}

@@ -181,20 +181,32 @@ func GetOnlineCalcSummary(c *gin.Context) {
 
 	if len(holdings) > 0 {
 		summary.HasTicket = true
+		// 一個使用者可能綁定多個 Fortune 帳號，每個帳號各有一份券面（見 models.FortuneAccount），
+		// 同一格（日期＋部＋成員）要加總成一格；快照時間取最舊的，提醒使用者「最久沒更新的那份」
 		at := holdings[0].ScrapedAt
-		summary.TicketScrapedAt = &at
+		slotIdx := map[slotKey]int{}
 		for _, h := range holdings {
+			if h.ScrapedAt.Before(at) {
+				at = h.ScrapedAt
+			}
 			if h.HeldCount <= 0 {
 				continue
 			}
-			summary.Base = append(summary.Base, onlineCalcSlot{
-				EventDate: h.EventDate, Session: h.Session, TimeRange: h.TimeRange,
-				MemberName: h.MemberName, Count: h.HeldCount,
-			})
+			k := slotKey{h.EventDate, h.Session, h.MemberName}
+			if i, ok := slotIdx[k]; ok {
+				summary.Base[i].Count += h.HeldCount
+			} else {
+				slotIdx[k] = len(summary.Base)
+				summary.Base = append(summary.Base, onlineCalcSlot{
+					EventDate: h.EventDate, Session: h.Session, TimeRange: h.TimeRange,
+					MemberName: h.MemberName, Count: h.HeldCount,
+				})
+			}
 			if summary.SingleName == "" || isPlaceholderTitle(summary.SingleName) {
 				summary.SingleName = h.SingleName
 			}
 		}
+		summary.TicketScrapedAt = &at
 		sortSlots(summary.Base)
 	} else {
 		baseAgg := map[slotKey]int{}

@@ -8,6 +8,7 @@ type Purchase struct {
 	User         User       `gorm:"foreignKey:UserID" json:"-"`
 	ItemKey      string     `gorm:"uniqueIndex;not null" json:"item_key"`
 	EntryID      string     `gorm:"index;not null" json:"entry_id"`
+	AccountKey   string     `gorm:"not null;default:''" json:"-"` // 哪個 Fortune 帳號抓的，見 FortuneAccount；舊資料是空字串
 	Group        string     `json:"group"`
 	OrderNumber  string     `json:"order_number"`
 	MemberName   string     `gorm:"not null" json:"member_name"`

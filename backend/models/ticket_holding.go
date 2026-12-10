@@ -16,6 +16,8 @@ import "time"
 type TicketHolding struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`
 	UserID       uint      `gorm:"index:idx_ticket_holding_single;not null" json:"user_id"`
+	// AccountKey：券面是「每個 Fortune 帳號」各自一份，整份覆蓋時只覆蓋同一個帳號的（見 FortuneAccount）
+	AccountKey   string    `gorm:"not null;default:''" json:"-"`
 	Group        string    `gorm:"index:idx_ticket_holding_single" json:"group"`
 	SingleNumber int       `gorm:"index:idx_ticket_holding_single" json:"single_number"`
 	SingleName   string    `json:"single_name"`
@@ -36,6 +38,7 @@ type TicketHolding struct {
 type UnpaidApply struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
 	UserID    uint      `gorm:"index;not null" json:"user_id"`
+	AccountKey string   `gorm:"not null;default:''" json:"-"` // 同 TicketHolding.AccountKey
 	ApplySeq  string    `gorm:"not null" json:"apply_seq"`
 	ScrapedAt time.Time `json:"scraped_at"`
 }

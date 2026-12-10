@@ -92,6 +92,8 @@ export const getAdminPurchaseTitleIssues = () => api.get('/api/admin/purchase-ti
 export const fixPurchaseTitle = (single_number, single_name) => api.put('/api/admin/purchase-title', { single_number, single_name })
 export const normalizeMemberNames = () => api.post('/api/admin/normalize-member-names')
 export const getAdminUsers = () => api.get('/api/admin/users')
+export const deleteFortuneAccount = (id) => api.delete(`/api/admin/fortune-accounts/${id}`)
+export const getMyFortuneAccounts = () => api.get('/api/fortune-accounts')
 export const previewUserRecords     = (id, params = {}) => api.get(`/api/admin/users/${id}/records/preview`, { params })
 export const previewUserFullRecords = (id, params = {}) => api.get(`/api/admin/users/${id}/full-records/preview`, { params })
 export const previewUserPurchases   = (id, params = {}) => api.get(`/api/admin/users/${id}/purchases/preview`, { params })

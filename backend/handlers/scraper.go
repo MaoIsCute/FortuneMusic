@@ -84,6 +84,7 @@ func PushRecords(c *gin.Context) {
 	var req struct {
 		ScrapeToken string          `json:"scrape_token" binding:"required"`
 		Records     []RecordPayload `json:"records" binding:"required"`
+		fortuneAccountInput
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 scrape_token 與 records"})
@@ -93,6 +94,11 @@ func PushRecords(c *gin.Context) {
 	var user models.User
 	if err := db.DB.Where("scrape_token = ?", req.ScrapeToken).First(&user).Error; err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "無效的 scrape token"})
+		return
+	}
+	// 個握單號本身就是帳號專屬的，不靠帳號分辨；這裡是擋「同一個 Fortune 帳號被第二個 Tracker 帳號同步」
+	accountKey, ok := bindFortuneAccount(c, user.ID, req.fortuneAccountInput)
+	if !ok {
 		return
 	}
 
@@ -145,6 +151,7 @@ func PushRecords(c *gin.Context) {
 		rec := models.Record{
 			UserID:       user.ID,
 			OrderID:      extractOrderID(r.SourceURL),
+			AccountKey:   accountKey,
 			Group:        r.Group,
 			SingleNumber: r.SingleNumber,
 			SingleName:   singleName,

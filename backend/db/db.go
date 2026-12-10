@@ -123,7 +123,7 @@ func Init(cfg *config.Config) {
 		END $$;
 	`)
 
-	if err := DB.AutoMigrate(&models.User{}, &models.Record{}, &models.FullRecord{}, &models.SignEvent{}, &models.Purchase{}, &models.ScrapeLog{}, &models.Title{}, &models.Venue{}, &models.Prize{}, &models.SiteStatus{}, &models.PriceTier{}, &models.TicketHolding{}, &models.UnpaidApply{}); err != nil {
+	if err := DB.AutoMigrate(&models.User{}, &models.Record{}, &models.FullRecord{}, &models.SignEvent{}, &models.Purchase{}, &models.ScrapeLog{}, &models.Title{}, &models.Venue{}, &models.Prize{}, &models.SiteStatus{}, &models.PriceTier{}, &models.TicketHolding{}, &models.UnpaidApply{}, &models.FortuneAccount{}, &models.FullSerialCount{}); err != nil {
 		log.Fatal("AutoMigrate failed:", err)
 	}
 

@@ -164,6 +164,9 @@ fortunemusic/
 | POST | `/scrape/purchases/push` | ScrapeToken | 接受擴充功能推送的購入記錄（批次查重） |
 | POST | `/scrape/tickets/push` | ScrapeToken | 接受擴充功能推送的券面保有数（每張單曲整份覆蓋）+ 未付款応募番号清單（`unpaid_apply_seqs`，null 表示沒讀到、不覆蓋） |
 | POST | `/scrape/log` | ScrapeToken | 記錄一次抓取操作結果（type/new_count/skip_count/error/duration_sec） |
+| POST | `/scrape/account/claim` | ScrapeToken | 開始抓取前確認目前登入的 Fortune 帳號可用（沒人綁定就綁給自己，已綁給別人回 409），見 #141 |
+| GET | `/api/fortune-accounts` | JWT | 目前使用者綁定的 Fortune 帳號（遮罩 email），同步工具頁顯示 |
+| DELETE | `/api/admin/fortune-accounts/:id` | JWT + 管理者 | 解除某個 Fortune 帳號的綁定（資料不動） |
 | GET | `/api/purchases` | JWT | 購入記錄列表（分頁） |
 | GET | `/api/purchases/tree` | JWT | 購入樹狀統計（團體→單曲→抽次→成員，各層都依 min applied_at DESC） |
 | GET | `/api/purchases/stats/overall` | JWT | 購入整體統計 |
@@ -740,3 +743,21 @@ ADMIN_EMAIL=...
     - 抓取順序：新端點 `POST /scrape/full/release-dates`（scrape_token 驗證）回傳該團體在 `titles` 登記的發售日期，單曲＋專輯依發售日由舊到新排序，沒有日期的放最後（同為無日期時維持單曲號由小到大、專輯在後）；取不到日期就退回原本順序。專輯日期用「5thアルバム」前綴比對 titles 專輯的 `single_name`/`org_album_name`。結束單留空（範圍未知）時不排序，單曲照舊抓到連續 3 張沒資料後再抓專輯
     - 成員詳細分析（`writeFullDetailStats`）原本用 `single_number > 0` 判斷有沒有選單曲，選專輯（0）會報錯或篩選失效，改成看有沒有帶參數；`buildDetailSingleOptions` 原本跳過 `single_number = 0`，改成專輯也列入（排在該團體最後）。同一團體目前只有一張全握專輯，之後若有第二張，下拉與篩選都會跟第一張併在一起（都是 single_number = 0），到時要改用名稱區分
     - 新端點不影響舊版擴充功能，`MinExtensionVersion` 維持 2.9
+141. 支援一個 Tracker 帳號同步多個 Fortune 帳號，並禁止同一個 Fortune 帳號被多個 Tracker 帳號同步（擴充功能 v3.3、`MinExtensionVersion` 3.3、前端 2.3）：
+    - 原本的問題：全握／簽名會的 `order_id`（`full:{group}_{單曲}:{prizeId}:{成員}:{抽次}`）不含帳號資訊、商品抽選用 (group, 單曲, prize_code, 成員) 去重，同一個 Tracker 使用者換 Fortune 帳號同步時，兩個帳號抽到同一場同一成員同一抽會被當成同一筆、後同步的覆蓋前一個；券面保有数／未付款単是「整個使用者」整份覆蓋，只會留下最後同步的帳號。不同 Tracker 使用者之間不受影響（查詢都帶 user_id），但同一個 Fortune 帳號被兩個 Tracker 帳號同步時，全員統計會重複計算——上線前查到 user36/user97（同一人兩個 Google 帳號）的 43 筆全握、3 筆簽名會重複，已刪除 user36 那份
+    - 規則：一個 Fortune 帳號全站只能綁定一個 Tracker 使用者，第一個同步的取得綁定，之後別人再用同一個 Fortune 帳號同步一律回 409 擋下；畫面完全以 Tracker 使用者為單位（加總它綁定的所有 Fortune 帳號），不另外做帳號篩選
+    - 帳號識別：fortunemusic.jp 跟 forTUNE meets 是同一組會員帳號，兩邊都用「登入 email 轉小寫後的 SHA-256」當 `account_key`，不存 email 原文，另存遮罩 email（`s***@gmail.com`）當 `hint`。fortunemusic.jp 的 mypage 不顯示 email，要讀會員資訊頁 `https://main.fortunemusic.jp/secure/cust/custShw.php?site=F` 的「メールアドレス」欄位（manifest 新增 `main.fortunemusic.jp` host 權限，從 popup 直接 fetch 才會帶 cookie）；forTUNE meets 讀抓資料那個分頁的 `localStorage['lscache-userId']`（lscache 格式，JSON 字串）。全握每次呼叫 history2 時也回傳當下的 `lscache-userId`，抓到一半換了帳號登入就中止
+    - 後端：新表 `fortune_accounts`（`account_key` 唯一 → `user_id`、`hint`、`last_seen_at`）；`records`/`purchases`/`full_records`/`sign_events`/`prizes`/`ticket_holdings`/`unpaid_applies` 都加 `account_key`（預設空字串）。共用的 `bindFortuneAccount()`（`handlers/fortune_account.go`）在 `/scrape/push`、`/scrape/purchases/push`、`/scrape/full/push`、`/scrape/tickets/push` 都會檢查，沒帶帳號回 400 `account_missing`、被別人綁走回 409 `account_bound_other`（在寫入任何資料之前）；另有 `POST /scrape/account/claim` 讓擴充功能在開始抓取前先確認，不用跑完整段才被擋
+    - 全握／簽名會／商品抽選去重改成只比對「這個帳號的」或「`account_key` 是空字串的舊資料」，兩者都有時以這個帳號的為準；比對到舊資料就順便認領（`account_key` 改成這個帳號），所以只有一個帳號的使用者升級後完全無感、不會重複寫入。個握／花費的單號本身就是帳號專屬的，去重邏輯不變，只是新寫入時記上 `account_key`（舊資料不回填）
+    - 券面／未付款単的整份覆蓋改成只刪「這個帳號的＋還沒歸屬帳號的舊快照」；付款模擬（`GetOnlineCalcSummary`）把多個帳號的券面依 (日期, 部, 成員) 加總成一格，快照時間取最舊的。**已知限制**：多帳號時「有券面」是看整個使用者有沒有任何券面，如果某個帳號有券面、另一個帳號沒有，沒有券面那個帳號已付款的單不會被算進已確定
+    - 解除綁定：`/admin/users` 新增「Fortune 帳號」欄，可對每個綁定按「解除綁定」（頁內確認，不用 confirm 對話框），已抓進來的資料留在原使用者底下不動，之後誰先同步就綁給誰。`/scrape` 同步工具頁新增「已連結的 Fortune 帳號」區塊
+    - 個握「各張應募訂單序號中選率」在多帳號時會把各帳號的應募順序混在一起計算，目前沒處理
+142. 全握花費改成用「實際登錄的序號數」計算（同屬擴充功能 v3.3、前端 2.3）：
+    - 原本是「應募口數 × 單曲單價」，但沒拿去應募的序號一樣是買了的 CD，會少算。forTUNE meets 的 `user/history2` 回應除了 `results`（應募結果）還有 `used`（已應募的序號）、`unused`（已登錄、還沒應募的序號）兩個清單，網站自己的「應募履歴」就是 `unused.concat(used)`；一組「応募シリアル」＝一張 CD，花費改成 `(used + unused 裡的応募シリアル數) × 單價`
+    - 擴充功能全握抓取時每個活動多送 `serials: [{group, single_number, single_name, event_key, used_count, unused_count}]`（只送筆數，不送序號本身——序號是兌換憑證，沒必要存）；只有序號、還沒有任何應募結果的活動也會送，不算「空頁」
+    - 後端新表 `full_serial_counts`（`(user_id, account_key, group, event_key)` 唯一，用 event_key 不用 single_number 是因為專輯都是 0），每次同步 upsert 覆蓋，是快照；多個 Fortune 帳號依 (group, single_number) 加總
+    - `GetFullSpendingTree`：單曲層 `cost_basis = "serial"` 時花費 = 序號數 × 單價，並回傳 `serial_count`/`used_count`/`unused_count`；還沒有序號資料的單曲（這版之前同步的）`cost_basis = "applied"`，退回口數估算，重新做一次全握同步就會改用序號。有序號但完全沒應募紀錄的活動也會列出。抽次／成員層沒有序號的細分資料，前端在 serial 模式只顯示口數、不顯示金額
+    - 管理者「刪除全握資料」不帶日期範圍時，會一併刪掉對應（團體／單曲）的序號快照；帶日期範圍時不動（快照沒有日期欄位）
+    - 成員層每一列另外顯示是哪一場：`日期（星期） 第N部 @場地`，線上場次場地位置標「線上」；同一抽次底下依 日期 → 部 → 成員 排序
+    - **尚未用真實資料驗證**：實作當下 debug Chrome 的 forTUNE meets 登入已過期，used/unused 的欄位名稱是從網站 bundle.js（`userHistoryRes.data.unused.concat(userHistoryRes.data.used)`）跟使用者貼的回應確認的
+    - **只算類型是「応募シリアル」的序號**（`toHalf(type).trim() === '応募シリアル'`）：「１次応募者優先応募シリアル」是一次抽選落選後網站另外給的再抽選機會，不是另外花錢買的，算進去會重複計算花費。第一版沒有過濾，user1 用那版同步的 15 列快照已整張清空，重新全握同步就會用新算法補上

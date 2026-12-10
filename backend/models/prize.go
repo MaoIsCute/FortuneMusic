@@ -11,6 +11,7 @@ import "time"
 type Prize struct {
 	ID           uint   `gorm:"primaryKey" json:"id"`
 	UserID       uint   `gorm:"index;not null" json:"user_id"`
+	AccountKey   string `gorm:"not null;default:''" json:"-"` // 同 FullRecord.AccountKey
 	Group        string `json:"group"`
 	SingleNumber int    `json:"single_number"`
 	PrizeCode    string `gorm:"not null" json:"prize_code"`

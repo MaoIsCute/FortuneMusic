@@ -10,6 +10,7 @@ import (
 	"fortune-tracker/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm/clause"
 )
 
 // GetFullReleaseDates 提供擴充功能全握抓取排序用的發售日期（來源是後台「單曲名稱」登記的 titles.release_date）：
@@ -65,6 +66,16 @@ type PrizePayload struct {
 	AppliedCount int    `json:"applied_count"`
 }
 
+// SerialPayload 是某個全握活動登錄過的序號數量（history2 的 used / unused 清單長度），見 models.FullSerialCount。
+type SerialPayload struct {
+	Group        string `json:"group"`
+	SingleNumber int    `json:"single_number"`
+	SingleName   string `json:"single_name"`
+	EventKey     string `json:"event_key"`
+	UsedCount    int    `json:"used_count"`
+	UnusedCount  int    `json:"unused_count"`
+}
+
 func PushFullRecords(c *gin.Context) {
 	type FullPayload struct {
 		OrderID      string  `json:"order_id"`
@@ -85,20 +96,26 @@ func PushFullRecords(c *gin.Context) {
 	var req struct {
 		ScrapeToken string         `json:"scrape_token" binding:"required"`
 		Records     []FullPayload  `json:"records"`
-		Prizes      []PrizePayload `json:"prizes"`
+		Prizes      []PrizePayload  `json:"prizes"`
+		Serials     []SerialPayload `json:"serials"`
+		fortuneAccountInput
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 scrape_token 與 records"})
 		return
 	}
-	if len(req.Records) == 0 && len(req.Prizes) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 records 或 prizes"})
+	if len(req.Records) == 0 && len(req.Prizes) == 0 && len(req.Serials) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 records、prizes 或 serials"})
 		return
 	}
 
 	var user models.User
 	if err := db.DB.Where("scrape_token = ?", req.ScrapeToken).First(&user).Error; err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "無效的 scrape token"})
+		return
+	}
+	accountKey, ok := bindFortuneAccount(c, user.ID, req.fortuneAccountInput)
+	if !ok {
 		return
 	}
 
@@ -123,7 +140,10 @@ func PushFullRecords(c *gin.Context) {
 		return fallback
 	}
 
-	// 先依 order_id 分流，批次查出已存在的記錄，避免在迴圈中逐筆查詢
+	// 先依 order_id 分流，批次查出已存在的記錄，避免在迴圈中逐筆查詢。
+	// order_id 本身不含帳號資訊，同一個使用者的兩個 Fortune 帳號抽到同一場同一成員同一抽時會一樣，
+	// 所以只找「這個帳號的」或「還沒歸屬帳號的舊資料」；兩種都有時以這個帳號自己的為準。
+	// 舊資料被比對到時順便認領（account_key 改成這個帳號），之後就不會再被其他帳號比對到
 	var signIDs, fullIDs []string
 	for _, r := range req.Records {
 		if isSignOrderID(r.OrderID) {
@@ -136,8 +156,11 @@ func PushFullRecords(c *gin.Context) {
 	signMap := make(map[string]*models.SignEvent, len(signIDs))
 	if len(signIDs) > 0 {
 		var existing []models.SignEvent
-		db.DB.Where("user_id = ? AND order_id IN ?", user.ID, signIDs).Find(&existing)
+		accountRowFilter(db.DB.Where("user_id = ? AND order_id IN ?", user.ID, signIDs), accountKey).Find(&existing)
 		for i := range existing {
+			if prev, ok := signMap[existing[i].OrderID]; ok && prev.AccountKey == accountKey {
+				continue
+			}
 			signMap[existing[i].OrderID] = &existing[i]
 		}
 	}
@@ -145,8 +168,11 @@ func PushFullRecords(c *gin.Context) {
 	fullMap := make(map[string]*models.FullRecord, len(fullIDs))
 	if len(fullIDs) > 0 {
 		var existing []models.FullRecord
-		db.DB.Where("user_id = ? AND order_id IN ?", user.ID, fullIDs).Find(&existing)
+		accountRowFilter(db.DB.Where("user_id = ? AND order_id IN ?", user.ID, fullIDs), accountKey).Find(&existing)
 		for i := range existing {
+			if prev, ok := fullMap[existing[i].OrderID]; ok && prev.AccountKey == accountKey {
+				continue
+			}
 			fullMap[existing[i].OrderID] = &existing[i]
 		}
 	}
@@ -159,6 +185,9 @@ func PushFullRecords(c *gin.Context) {
 		if isSignOrderID(r.OrderID) {
 			if existing, ok := signMap[r.OrderID]; ok {
 				changed := map[string]any{}
+				if existing.AccountKey != accountKey {
+					changed["account_key"] = accountKey
+				}
 				if existing.AppliedCount != r.AppliedCount {
 					changed["applied_count"] = r.AppliedCount
 				}
@@ -199,6 +228,7 @@ func PushFullRecords(c *gin.Context) {
 			newSigns[r.OrderID] = models.SignEvent{
 				UserID:       user.ID,
 				OrderID:      r.OrderID,
+				AccountKey:   accountKey,
 				Group:        r.Group,
 				SingleNumber: r.SingleNumber,
 				SingleName:   resolveSingleName(r.Group, r.SingleNumber, r.SingleName),
@@ -217,6 +247,9 @@ func PushFullRecords(c *gin.Context) {
 
 		if existing, ok := fullMap[r.OrderID]; ok {
 			changed := map[string]any{}
+			if existing.AccountKey != accountKey {
+				changed["account_key"] = accountKey
+			}
 			if existing.AppliedCount != r.AppliedCount {
 				changed["applied_count"] = r.AppliedCount
 			}
@@ -253,6 +286,7 @@ func PushFullRecords(c *gin.Context) {
 		newFulls[r.OrderID] = models.FullRecord{
 			UserID:       user.ID,
 			OrderID:      r.OrderID,
+			AccountKey:   accountKey,
 			Group:        r.Group,
 			SingleNumber: r.SingleNumber,
 			SingleName:   r.SingleName,
@@ -290,10 +324,12 @@ func PushFullRecords(c *gin.Context) {
 		}
 	}
 
-	prizeNew, prizeUpdated, prizeSkipped := pushPrizes(user.ID, req.Prizes, now)
+	prizeNew, prizeUpdated, prizeSkipped := pushPrizes(user.ID, accountKey, req.Prizes, now)
 	newRecords += prizeNew
 	updated += prizeUpdated
 	skipped += prizeSkipped
+
+	pushSerialCounts(user.ID, accountKey, req.Serials, now)
 
 	c.JSON(http.StatusOK, gin.H{
 		"new_records": newRecords,
@@ -301,6 +337,30 @@ func PushFullRecords(c *gin.Context) {
 		"skipped":     skipped,
 		"message":     fmt.Sprintf("完成！新增 %d 筆，更新 %d 筆，跳過 %d 筆", newRecords, updated, skipped),
 	})
+}
+
+// pushSerialCounts 覆蓋這個 Fortune 帳號在各全握活動的序號數量快照（見 models.FullSerialCount）。
+// 只算「筆數」不存序號本身，序號是兌換憑證，存下來沒有用處、外洩反而有風險。
+func pushSerialCounts(userID uint, accountKey string, payload []SerialPayload, now time.Time) {
+	for _, s := range payload {
+		if s.Group == "" || s.EventKey == "" {
+			continue
+		}
+		db.DB.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "user_id"}, {Name: "account_key"}, {Name: "group"}, {Name: "event_key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"single_number", "single_name", "used_count", "unused_count", "scraped_at"}),
+		}).Create(&models.FullSerialCount{
+			UserID:       userID,
+			AccountKey:   accountKey,
+			Group:        s.Group,
+			EventKey:     s.EventKey,
+			SingleNumber: s.SingleNumber,
+			SingleName:   s.SingleName,
+			UsedCount:    s.UsedCount,
+			UnusedCount:  s.UnusedCount,
+			ScrapedAt:    now,
+		})
+	}
 }
 
 type prizeKey struct {
@@ -313,7 +373,7 @@ type prizeKey struct {
 // pushPrizes 處理「商品抽選」類獎品申請（生寫/海報等，見 models.Prize 說明）。這類資料跟
 // 握手/簽名會形狀不同：沒有 event_date/venue/session，也沒有中選/落選結果，item.count 是
 // 目前累計總口數（不是這次新增的量），所以是 upsert（口數變了才更新），不是累加。
-func pushPrizes(userID uint, payload []PrizePayload, now time.Time) (newCount, updated, skipped int) {
+func pushPrizes(userID uint, accountKey string, payload []PrizePayload, now time.Time) (newCount, updated, skipped int) {
 	if len(payload) == 0 {
 		return
 	}
@@ -327,12 +387,18 @@ func pushPrizes(userID uint, payload []PrizePayload, now time.Time) (newCount, u
 		nums = append(nums, n)
 	}
 
+	// 跟全握同一套：只比對這個 Fortune 帳號的、或還沒歸屬帳號的舊資料（比對到就認領），
+	// 兩種都有時以這個帳號自己的為準
 	var existing []models.Prize
-	db.DB.Where("user_id = ? AND single_number IN ?", userID, nums).Find(&existing)
+	accountRowFilter(db.DB.Where("user_id = ? AND single_number IN ?", userID, nums), accountKey).Find(&existing)
 	existingMap := make(map[prizeKey]*models.Prize, len(existing))
 	for i := range existing {
 		e := &existing[i]
-		existingMap[prizeKey{e.Group, e.SingleNumber, e.PrizeCode, e.MemberName}] = e
+		k := prizeKey{e.Group, e.SingleNumber, e.PrizeCode, e.MemberName}
+		if prev, ok := existingMap[k]; ok && prev.AccountKey == accountKey {
+			continue
+		}
+		existingMap[k] = e
 	}
 
 	newPrizes := map[prizeKey]models.Prize{}
@@ -340,8 +406,15 @@ func pushPrizes(userID uint, payload []PrizePayload, now time.Time) (newCount, u
 		member := normalizeMember(p.MemberName)
 		key := prizeKey{p.Group, p.SingleNumber, p.PrizeCode, member}
 		if e, ok := existingMap[key]; ok {
+			changed := map[string]any{}
+			if e.AccountKey != accountKey {
+				changed["account_key"] = accountKey
+			}
 			if e.AppliedCount != p.AppliedCount {
-				db.DB.Model(e).Update("applied_count", p.AppliedCount)
+				changed["applied_count"] = p.AppliedCount
+			}
+			if len(changed) > 0 {
+				db.DB.Model(e).Updates(changed)
 				updated++
 			} else {
 				skipped++
@@ -353,6 +426,7 @@ func pushPrizes(userID uint, payload []PrizePayload, now time.Time) (newCount, u
 		}
 		newPrizes[key] = models.Prize{
 			UserID:       userID,
+			AccountKey:   accountKey,
 			Group:        p.Group,
 			SingleNumber: p.SingleNumber,
 			PrizeCode:    p.PrizeCode,
