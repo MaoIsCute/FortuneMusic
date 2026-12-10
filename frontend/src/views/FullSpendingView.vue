@@ -53,10 +53,10 @@
 
           <!-- 單曲層 -->
           <el-collapse accordion class="inner-collapse">
-            <el-collapse-item v-for="s in g.singles" :key="s.single_number" :name="s.single_number">
+            <el-collapse-item v-for="s in g.singles" :key="s.event_key" :name="s.event_key">
               <template #title>
                 <div class="tree-title">
-                  <span class="tree-name" :style="{ color: GROUP_COLORS[g.group] }">{{ formatSingle(s.single_name) || (s.single_number ? `第${s.single_number}單` : '專輯') }}</span>
+                  <span class="tree-name" :style="{ color: GROUP_COLORS[g.group] }">{{ formatSingle(s.single_name) || (s.single_number ? `第${s.single_number}單` : shortEventLabel(s)) }}</span>
                   <!-- 序號模式只顯示「¥花費 (單價/張) / 序號 N（已應募・未應募）」；還沒有序號資料時退回應募張數估算 -->
                   <span class="tree-meta">
                     <template v-if="s.cost_basis === 'serial'">
@@ -113,6 +113,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { getFullSpendingTree } from '../api/index'
+import { shortEventLabel } from '../utils/fullDetail'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 

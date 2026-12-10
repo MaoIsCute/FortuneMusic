@@ -123,6 +123,10 @@ func Init(cfg *config.Config) {
 		END $$;
 	`)
 
+	// price_tiers 的唯一鍵從 (group, from_single_number) 改成 (group, from_single_number, event_key)（見 #146）：
+	// 專輯單價改成依活動代號各自登記，同一團體兩張專輯都存 from = 0，舊索引會擋住第二筆。新索引由 AutoMigrate 建
+	DB.Exec(`DROP INDEX IF EXISTS idx_price_tier_group_from`)
+
 	if err := DB.AutoMigrate(&models.User{}, &models.Record{}, &models.FullRecord{}, &models.SignEvent{}, &models.Purchase{}, &models.ScrapeLog{}, &models.Title{}, &models.Venue{}, &models.Prize{}, &models.SiteStatus{}, &models.PriceTier{}, &models.TicketHolding{}, &models.UnpaidApply{}, &models.FortuneAccount{}, &models.FullSerialCount{}); err != nil {
 		log.Fatal("AutoMigrate failed:", err)
 	}
@@ -174,4 +178,32 @@ func Init(cfg *config.Config) {
 		WHERE event_date ~ '^[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}$'
 		  AND event_date !~ '^[0-9]{4}/[0-9]{2}/[0-9]{2}$'
 	`)
+
+	backfillFullEventKeys()
+}
+
+// backfillFullEventKeys 回填全握相關資料表新增的 event_key（活動代號，見 #146），冪等，只處理還是空字串的列：
+//   - 單曲（single_number > 0）：代號由單曲號直接決定（43 → 43rd），跟擴充功能 makeSingleTarget() 同一套規則
+//   - 全握／簽名會的專輯：order_id 本身就是用代號組的（full:nogizaka46_5thAL:...），直接取出來
+//   - 商品抽選、單價的專輯：沒有 order_id 可取。加這欄位當下每個團體最多只有一張全握專輯
+//     （乃木坂 5thAL、櫻坂 2ndAL，日向坂沒有），single_number = 0 只可能是那一張，對應是確定的
+func backfillFullEventKeys() {
+	ordinal := `single_number::text || CASE
+		WHEN single_number % 100 BETWEEN 11 AND 13 THEN 'th'
+		WHEN single_number % 10 = 1 THEN 'st'
+		WHEN single_number % 10 = 2 THEN 'nd'
+		WHEN single_number % 10 = 3 THEN 'rd'
+		ELSE 'th' END`
+	for _, tbl := range []string{"full_records", "sign_events", "prizes"} {
+		DB.Exec(`UPDATE ` + tbl + ` SET event_key = ` + ordinal + ` WHERE event_key = '' AND single_number > 0`)
+	}
+	for _, tbl := range []string{"full_records", "sign_events"} {
+		DB.Exec(`UPDATE ` + tbl + ` SET event_key = substring(order_id from '^full:[a-z0-9]+_([^:]+):')
+			WHERE event_key = '' AND single_number = 0 AND order_id ~ '^full:[a-z0-9]+_[^:]+:'`)
+	}
+	albumCase := `CASE "group" WHEN 'nogizaka46' THEN '5thAL' WHEN 'sakurazaka46' THEN '2ndAL' END`
+	DB.Exec(`UPDATE prizes SET event_key = ` + albumCase + `
+		WHERE event_key = '' AND single_number = 0 AND "group" IN ('nogizaka46', 'sakurazaka46')`)
+	DB.Exec(`UPDATE price_tiers SET event_key = ` + albumCase + `
+		WHERE event_key = '' AND from_single_number = 0 AND "group" IN ('nogizaka46', 'sakurazaka46')`)
 }

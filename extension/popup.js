@@ -943,6 +943,7 @@ function parseFullApiResults(results, target, group, serialMap) {
         group,
         single_number: singleNum,
         single_name:   singleName,
+        event_key:     eventKey,
         event_type:    eventType,
         venue,
         event_date:    eventDate,
@@ -964,7 +965,9 @@ function parseFullApiResults(results, target, group, serialMap) {
 // （如 "p_sign_photo"，不含日期），prizeInfo 沒有 date/part，result 永遠是「抽選中」，讀不到
 // 中選/落選，只有申請口數（item.count）有意義。用 prizeId 開頭是不是 "p_" 判斷（不寫死列舉
 // 已知的三種，之後網站增加新獎品也能抓到，只是前端顯示名稱對不到會 fallback 顯示原始代碼）
-function parsePrizeResults(results, group, singleNum, serialMap) {
+// prizeId 不含活動，同一團體兩張專輯（single_number 都是 0）要靠 event_key（活動代號）分開
+function parsePrizeResults(results, target, group, serialMap) {
+  const { singleNumber: singleNum, eventKey } = target
   const prizeMap = {}
   for (const item of results) {
     const prizeId = item.prizeId || ''
@@ -974,7 +977,7 @@ function parsePrizeResults(results, group, singleNum, serialMap) {
       .map(m => toHalf(m).replace(/[\s　]+/g, '').trim()).filter(Boolean).join('・')
     if (!memberName) continue
 
-    const key = `${group}:${singleNum}:${prizeId}:${memberName}`
+    const key = `${group}:${eventKey}:${prizeId}:${memberName}`
     const appliedCount = item.count || 0
     if (prizeMap[key]) {
       prizeMap[key].applied_count += appliedCount
@@ -982,6 +985,7 @@ function parsePrizeResults(results, group, singleNum, serialMap) {
       prizeMap[key] = {
         group,
         single_number: singleNum,
+        event_key:     eventKey,
         prize_code:    prizeId,
         member_name:   memberName,
         applied_count: appliedCount,
@@ -1000,6 +1004,7 @@ const GROUP_DEFAULT_END = { nogizaka46: 43, hinatazaka46: 18, sakurazaka46: 16 }
 
 // forTUNE meets 上有全握的專輯（活動代號 = `${group}_${event}`，網址 ticket.fortunemeets.app/{group}/{event}）。
 // 2026/12 逐一試過 /data/{group}/{N}{AL|ALBUM|BEST...}/config.json，只有這兩張存在；之後有新專輯要手動加進來。
+// 同一團體可以有多張：每張專輯的資料都帶 event_key（活動代號），後端、前端都用它區分（single_number 都是 0）。
 // 每次全握抓取都會一起抓所選團體的專輯（不受起訖單曲範圍限制），single_number 存 0，名稱格式跟個握專輯一致
 const GROUP_FULL_ALBUMS = {
   nogizaka46:   [{ event: '5thAL', albumNum: 5, name: '5thアルバム『My respect』' }],
@@ -1354,7 +1359,7 @@ fullScrapeBtn.addEventListener('click', async () => {
 
       const serialMap = apiResult.serialMap || {}
       const records = results.length > 0 ? parseFullApiResults(results, target, group, serialMap) : []
-      const prizes  = results.length > 0 ? parsePrizeResults(results, group, target.singleNumber, serialMap) : []
+      const prizes  = results.length > 0 ? parsePrizeResults(results, target, group, serialMap) : []
       const serials = [{
         group,
         single_number: target.singleNumber,

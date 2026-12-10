@@ -32,7 +32,7 @@
           <template #default="{ row }">{{ groupLabel(row.group) }}</template>
         </el-table-column>
         <el-table-column label="單曲" min-width="70">
-          <template #default="{ row }">{{ row.single_number }}單</template>
+          <template #default="{ row }">{{ shortEventLabel(row) }}</template>
         </el-table-column>
         <el-table-column label="獎品" min-width="140">
           <template #default="{ row }">{{ formatPrizeName(row.prize_code) }}</template>
@@ -63,6 +63,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { getAdminUsers, getAdminPrizes } from '../api/index'
+import { shortEventLabel } from '../utils/fullDetail'
 
 const GROUP_LABELS = { nogizaka46: '乃木坂46', sakurazaka46: '櫻坂46', hinatazaka46: '日向坂46' }
 function groupLabel(g) { return GROUP_LABELS[g] || g || '—' }

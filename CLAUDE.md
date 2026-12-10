@@ -172,11 +172,11 @@ fortunemusic/
 | GET | `/api/purchases/stats/overall` | JWT | 購入整體統計 |
 | GET | `/api/purchases/stats/by-single` | JWT | 購入依單曲統計 |
 | GET | `/api/purchases/stats/by-member` | JWT | 購入依成員統計 |
-| GET | `/api/full/records` | JWT | 取得全握記錄（分頁，支援 group/member/event_type/venue/single_number/lottery_round 篩選） |
+| GET | `/api/full/records` | JWT | 取得全握記錄（分頁，支援 group/member/event_type/venue/single_number/event_key/lottery_round 篩選；前端單曲下拉一律用 group + event_key，見 #146） |
 | GET | `/api/full/stats/overall` | JWT | 全握整體統計 + 依類型/場地分組 |
 | GET | `/api/full/stats/by-member` | JWT | 全握依成員統計 |
 | GET | `/api/full/stats/by-single` | JWT | 全握依單曲統計 |
-| GET | `/api/full/stats/detail` | JWT | 全握依 (single, venue, session, member, lottery_round) 詳細分析，供成員詳細分析表格使用（venue 列入 GROUP BY，同張單不同場地分開計）；`member` 或 `group`+`single_number` 至少要給一個（見 #134） |
+| GET | `/api/full/stats/detail` | JWT | 全握依 (single, venue, session, member, lottery_round) 詳細分析，供成員詳細分析表格使用（venue 列入 GROUP BY，同張單不同場地分開計）；`member` 或 `group`+`event_key`（舊參數 `single_number` 仍接受）至少要給一個（見 #134/#146） |
 | GET | `/api/online-calc/singles` | JWT | 每個團體最新的單曲（有中選紀錄或券面快照），依最晚活動日排序 |
 | GET | `/api/online-calc/summary` | JWT | 一張單曲的付款模擬素材：券面保有数（已確定）+ 未付款中選單的格子明細（加總由前端做，勾選才能即時） |
 
@@ -733,7 +733,7 @@ ADMIN_EMAIL=...
 135. 成員下拉出現兩個「奥田いろは」→ 有一筆全握資料的成員名是「佐藤璃果・奥⽥いろは」，裡面的「⽥」是康熙部首 U+2F65，不是一般的「田」U+7530，畫面上長得一模一樣，但字串比對當成兩個人。來源是 forTUNE meets 回傳的原始文字。修正：
     - `normalizeMember()`（`handlers/admin.go`，個握/全握/簽名會/花費/券面所有寫入路徑都會經過）把 U+2E80–U+2FDF（CJK 部首補充 + 康熙部首）區塊的字元逐字套 NFKC 轉回一般漢字（用 `golang.org/x/text/unicode/norm`，go.mod 改成直接依賴）；刻意只對這個區塊轉、不對整串套 NFKC，避免「﨑」「髙」、全形符號這類該保留的字被一起改掉
     - 既有資料：dry-run 掃過 records/full_records/sign_events/purchases/ticket_holdings 五張表，只有 full_records id=3083 一筆（39單 2025/09/15 第1部，確認不是其他列的重複），只改 `member_name`；`order_id` 刻意不動，因為擴充功能重新同步時送來的 order_id 仍含原始字元，要對得上同一筆才不會重複寫入
-136. 試過把全握「成員詳細分析」的成員下拉改成「團體 → 五十音（不分期別）」，使用者確認後改回原本的「團體 → 期別 → 五十音」（`sortMembersByGroupAndGen`），排序函式 `sortMembersByGroupAndKana` 已刪掉。但 `utils/members.js` 的 `MEMBERS` 每筆補上的 `kana`（平假名讀音，202 筆）保留下來，目前沒有程式在用，之後要依讀音排序可以直接用；新增成員時記得一起補。讀音裡比較沒把握的是 6 期幾位（小津玲奈 おづれいな、川端晃菜 かわばたひな、鈴木佑捺 すずきゆうな）。另外比對讀音時發現 `MEMBERS` 宣告順序（期別內五十音，見 #94）有一處不對：乃木坂 6 期「愛宕心響」（おたぎ）排在「大越ひなの」（おおこし）前面，照五十音應該是大越在前，尚未修正
+136. 試過把全握「成員詳細分析」的成員下拉改成「團體 → 五十音（不分期別）」，使用者確認後改回原本的「團體 → 期別 → 五十音」（`sortMembersByGroupAndGen`），排序函式 `sortMembersByGroupAndKana` 已刪掉。但 `utils/members.js` 的 `MEMBERS` 每筆補上的 `kana`（平假名讀音，202 筆）保留下來，目前沒有程式在用，之後要依讀音排序可以直接用；新增成員時記得一起補。讀音裡比較沒把握的是 6 期幾位（小津玲奈 おづれいな、川端晃菜 かわばたひな、鈴木佑捺 すずきゆうな）。另外比對讀音時發現 `MEMBERS` 宣告順序（期別內五十音，見 #94）有一處不對：乃木坂 6 期「愛宕心響」（おたぎ）排在「大越ひなの」（おおこし）前面，照五十音應該是大越在前（#146 已修正）
 137. 擴充功能全握同步的預設結束單（`popup.js` 的 `GROUP_DEFAULT_END`）更新成各團體最新單曲：乃木坂46 42→43、日向坂46 17→18、櫻坂46 15→16（最小起始單 `GROUP_MIN_SINGLE` 不變）。之後有新單曲要記得一起改這裡。擴充功能升級至 v3.0（2.9 的下一版要跳整數，見「版本號進位陷阱」），不影響資料正確性，`MinExtensionVersion` 維持 2.9 不強制更新
 138. 全握同步錯誤提示補強（擴充功能 v3.1）：①「全握同步」讀取 ticket.fortunemeets.app 分頁時 `executeScript` 包 try/catch，分頁還沒載入完不會再按了沒反應；② 依 `lscache-accessToken-cacheexpiration`（單位是分鐘）先判斷登入是否過期——過期的 token 仍會留在 localStorage，同步時與每次抓取前在分頁內現讀時都檢查；③ ticket-api 回 403 也視為登入過期，並把按鈕切回「全握同步」。只是提示改善，`MinExtensionVersion` 維持 2.9
 139. 後台登記單曲曲名後，全握分析的單曲下拉仍顯示沒有曲名的「43單」→ `PushFullRecords` 只在寫入當下查 `titles`，但後台的 `FixSingleTitle`（單曲名稱編輯）/`BulkSetTitles`（單曲名稱批次登記）只回填 `records`/`purchases`，漏了 `full_records`/`sign_events`，曲名事後才登記的話既有全握/簽名會記錄會一直停在「43rdシングル」模板名稱，要等每個使用者各自重新同步才會修正。新增共用的 `updateFullSingleNames`，兩個端點都一併回填 `full_records`/`sign_events`（只處理單曲，全握/簽名會沒有 single_number = 0）。純後端修正，不用 bump 版本號
@@ -741,7 +741,7 @@ ADMIN_EMAIL=...
     - forTUNE meets 活動設定檔在 `https://ticket.fortunemeets.app/data/{group}/{event}/config.json`，存在回 200、不存在回 403，可用來探測活動是否存在。2026/12 試過三團（+欅坂/吉本坂）1～8 張的 `AL`/`ALBUM`/`BEST` 等命名，只有乃木坂 `5thAL`（『My respect』）、櫻坂 `2ndAL`（『Addiction』）存在，寫在 `popup.js` 的 `GROUP_FULL_ALBUMS`；**之後有新的全握專輯要手動加進去**（跟 `GROUP_DEFAULT_END` 一樣）
     - 每次全握抓取都會一起抓所選團體的專輯（不受起訖單曲範圍限制）。專輯記錄 `single_number = 0`、`single_name` 用跟個握一致的「5thアルバム『My respect』」；`order_id` 改用活動代號組（`full:nogizaka46_5thAL:...`），單曲的格式跟改版前完全相同，既有記錄不會被重複寫入
     - 抓取順序：新端點 `POST /scrape/full/release-dates`（scrape_token 驗證）回傳該團體在 `titles` 登記的發售日期，單曲＋專輯依發售日由舊到新排序，沒有日期的放最後（同為無日期時維持單曲號由小到大、專輯在後）；取不到日期就退回原本順序。專輯日期用「5thアルバム」前綴比對 titles 專輯的 `single_name`/`org_album_name`。結束單留空（範圍未知）時不排序，單曲照舊抓到連續 3 張沒資料後再抓專輯
-    - 成員詳細分析（`writeFullDetailStats`）原本用 `single_number > 0` 判斷有沒有選單曲，選專輯（0）會報錯或篩選失效，改成看有沒有帶參數；`buildDetailSingleOptions` 原本跳過 `single_number = 0`，改成專輯也列入（排在該團體最後）。同一團體目前只有一張全握專輯，之後若有第二張，下拉與篩選都會跟第一張併在一起（都是 single_number = 0），到時要改用名稱區分
+    - 成員詳細分析（`writeFullDetailStats`）原本用 `single_number > 0` 判斷有沒有選單曲，選專輯（0）會報錯或篩選失效，改成看有沒有帶參數；`buildDetailSingleOptions` 原本跳過 `single_number = 0`，改成專輯也列入（排在該團體最後）。同一團體有第二張專輯時會跟第一張併在一起的問題，已在 #146 改用活動代號 `event_key` 區分
     - 新端點不影響舊版擴充功能，`MinExtensionVersion` 維持 2.9
 141. 支援一個 Tracker 帳號同步多個 Fortune 帳號，並禁止同一個 Fortune 帳號被多個 Tracker 帳號同步（擴充功能 v3.3、`MinExtensionVersion` 3.3、前端 2.3）：
     - 原本的問題：全握／簽名會的 `order_id`（`full:{group}_{單曲}:{prizeId}:{成員}:{抽次}`）不含帳號資訊、商品抽選用 (group, 單曲, prize_code, 成員) 去重，同一個 Tracker 使用者換 Fortune 帳號同步時，兩個帳號抽到同一場同一成員同一抽會被當成同一筆、後同步的覆蓋前一個；券面保有数／未付款単是「整個使用者」整份覆蓋，只會留下最後同步的帳號。不同 Tracker 使用者之間不受影響（查詢都帶 user_id），但同一個 Fortune 帳號被兩個 Tracker 帳號同步時，全員統計會重複計算——上線前查到 user36/user97（同一人兩個 Google 帳號）的 43 筆全握、3 筆簽名會重複，已刪除 user36 那份
@@ -773,3 +773,12 @@ ADMIN_EMAIL=...
 145. 全握專輯單價＋後台「尚未對應價格」（前端 2.5）：
     - 單價級距 `from_single_number = 0` 改成「專輯單價」的特殊級距：`resolveUnitPrice` 對 single_number 0 只查 from = 0 那筆，單曲查價時跳過它（否則「從 0 開始」會讓所有比最早級距還舊的單曲都套用專輯價）。已登記乃木坂 5thAL 一張 3000 円（`nogizaka46,0,3000`，16 張 ¥48,000），當下乃木坂原有級距為 from1=1900、from34=2000，沒有既有的 0 級距
     - 新增 `GET /api/admin/price-tiers/unpriced`（管理者）：全站 `full_records`/`sign_events`/`full_serial_counts`/`prizes` 出現過、但 `resolveUnitPrice` 查不到單價的 (團體, 單曲號)，附使用者數。後台「全握價格設定」最上面列出這份清單，每列直接填單價按「設定」：單曲送 from = 該單曲號的級距（之後的單曲沿用到下一個級距），專輯送 0；後台級距表 from = 0 顯示「專輯」
+146. 全握專輯改用活動代號 `event_key` 區分，同一團體可以有多張全握專輯（擴充功能 v3.6、`MinExtensionVersion` 3.6 強制更新、前端 2.6）：
+    - 原本的問題：全握專輯的 `single_number` 一律是 0（#140），同一團體出第二張專輯時：①**商品抽選會掉資料**——`prizes` 的去重鍵是 (group, single_number, prize_code, member)，`prize_code` 是 `p_sign_photo` 這類通用代碼，第二張專輯同獎品同成員會覆蓋第一張的張數；②全握紀錄／簽名會／成員詳細分析的單曲下拉、全握花費樹、序號數加總、專輯單價（原本 from = 0 只能有一個專輯價）都會把兩張併在一起。全握／簽名會本身不會掉資料（`order_id` 本來就含活動代號），序號快照也早就用 `event_key` 當鍵
+    - `event_key` 是 forTUNE meets 的活動代號（單曲 `43rd`、專輯 `5thAL`），`full_records`/`sign_events`/`prizes` 新增這欄，擴充功能每筆都送（`parseFullApiResults`/`parsePrizeResults` 從抓取目標 `target.eventKey` 帶入）；後端沒收到時單曲用 `models.SingleEventKey()` 由單曲號補（跟擴充功能 `makeSingleTarget()` 同規則），專輯沒有規則可推。`prizes` 去重鍵加上 `event_key`
+    - 舊資料回填（`db.go` 的 `backfillFullEventKeys()`，冪等，只處理空字串）：單曲由單曲號直接組出代號；全握／簽名會的專輯從 `order_id`（`full:nogizaka46_5thAL:...`）取；商品抽選、單價的專輯沒有 order_id，加這欄位當下每團最多一張全握專輯，0 直接對到乃木坂 `5thAL`、櫻坂 `2ndAL`（日向坂沒有）。**這份對應只在加欄位當下成立，之後有第二張專輯時不能再用這種方式回填**
+    - 單價：`price_tiers` 加 `event_key`，唯一鍵改成 (group, from_single_number, event_key)（舊索引 `idx_price_tier_group_from` 在 AutoMigrate 前 DROP）。`event_key` 非空的是「指定活動」的單價，優先於級距；專輯只認指定活動的單價、不套級距，原本 from = 0 的「專輯單價」回填成對應專輯的代號。後台「尚未對應價格」列表依 (團體, 單曲號, 代號) 列出，專輯按「設定」會送代號；批次登記第二欄填非數字（例：`nogizaka46,5thAL,3000`）就是專輯單價；from 0 又沒代號的級距會被跳過
+    - 查詢：`/api/full/records`、`/api/sign-events`、`/api/full/stats/detail`（含全員版）、`/api/admin/sign-events`、管理者刪除／預覽（全握、簽名會、商品抽選、序號快照）都新增 `event_key` 篩選；依單曲統計與 detail 回傳多帶 `event_key`。全握花費樹（`GetFullSpendingTree`）改用 (group, event_key) 分組，專輯之間依代號開頭張數新的在前
+    - 前端：單曲下拉的 value 從 `group:single_number` 改成 `group:event_key`（`utils/fullDetail.js` 的 `eventValue()`/`splitEventValue()`），套用在全握紀錄、簽名會、成員詳細分析（個人／全員）、後台簽名會；`FullView` 的單曲選項順便依代號去重（依單曲統計會依名稱拆成多列，原本同一張單可能出現兩個選項）。沒有名稱時用 `shortEventLabel()` 顯示「43單」／「5專」（商品抽選頁、後台商品抽選、刪除預覽）。後台刪除資料「指定單曲」在全握類型可以填代號（例：5thAL），個握／花費維持只能填數字
+    - 成員順序：乃木坂 6 期「大越ひなの」（おおこし）移到「愛宕心響」（おたぎ）前面（#136 記下的問題）
+    - **尚未用真實資料驗證**：實作當下這台電腦沒有 backend `.env`，回填遷移沒有先對資料庫 dry-run

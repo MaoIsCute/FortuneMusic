@@ -103,13 +103,15 @@ func GetFullDetailStats(c *gin.Context) {
 }
 
 // writeFullDetailStats 是成員詳細分析的共用查詢（個人版 GetFullDetailStats、全員版 GetGlobalFullDetailStats
-// 只差在 base 有沒有篩 user_id）。可以用成員（member）或單曲（group + single_number）其中一個或兩個一起篩：
-// 只篩單曲時，前端會把同一張單的每個成員各自列成一列。
+// 只差在 base 有沒有篩 user_id）。可以用成員（member）或單曲（group + event_key）其中一個或兩個一起篩：
+// 只篩單曲時，前端會把同一張單的每個成員各自列成一列。單曲用活動代號 event_key 篩（專輯的 single_number
+// 都是 0，同一團體兩張專輯只能靠代號分開，見 #146）；single_number 參數保留給舊版前端相容
 func writeFullDetailStats(c *gin.Context, query *gorm.DB) {
 	type Row struct {
 		Group        string  `json:"group"`
 		SingleNumber int     `json:"single_number"`
 		SingleName   string  `json:"single_name"`
+		EventKey     string  `json:"event_key"`
 		MemberName   string  `json:"member_name"`
 		Venue        string  `json:"venue"`
 		Session      string  `json:"session"`
@@ -124,8 +126,9 @@ func writeFullDetailStats(c *gin.Context, query *gorm.DB) {
 	snStr := c.Query("single_number")
 	singleNumber, snErr := strconv.Atoi(snStr)
 	hasSingle := snStr != "" && snErr == nil && singleNumber >= 0
-	if member == "" && !hasSingle {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 member 或 single_number"})
+	eventKey := c.Query("event_key")
+	if member == "" && !hasSingle && eventKey == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 member 或 event_key"})
 		return
 	}
 	if member != "" {
@@ -136,6 +139,9 @@ func writeFullDetailStats(c *gin.Context, query *gorm.DB) {
 	}
 	if hasSingle {
 		query = query.Where("single_number = ?", singleNumber)
+	}
+	if eventKey != "" {
+		query = query.Where("event_key = ?", eventKey)
 	}
 	if et := c.Query("event_type"); et != "" {
 		query = query.Where("event_type = ?", et)
@@ -148,8 +154,8 @@ func writeFullDetailStats(c *gin.Context, query *gorm.DB) {
 	}
 
 	var rows []Row
-	query.Select(`"group", single_number, single_name, member_name, venue, session, lottery_round, SUM(applied_count) as total_applied, SUM(won_count) as total_won`).
-		Group(`"group", single_number, single_name, member_name, venue, session, lottery_round`).
+	query.Select(`"group", single_number, single_name, event_key, member_name, venue, session, lottery_round, SUM(applied_count) as total_applied, SUM(won_count) as total_won`).
+		Group(`"group", single_number, single_name, event_key, member_name, venue, session, lottery_round`).
 		Order("single_number ASC, member_name ASC, venue ASC, session ASC, lottery_round ASC").
 		Scan(&rows)
 
@@ -193,6 +199,7 @@ func writeFullStatsBySingle(c *gin.Context, q *gorm.DB) {
 		Group        string  `json:"group"`
 		SingleNumber int     `json:"single_number"`
 		SingleName   string  `json:"single_name"`
+		EventKey     string  `json:"event_key"`
 		ReleaseDate  string  `json:"release_date"`
 		TotalApplied int     `json:"total_applied"`
 		TotalWon     int     `json:"total_won"`
@@ -203,11 +210,11 @@ func writeFullStatsBySingle(c *gin.Context, q *gorm.DB) {
 		q = q.Where(`full_records."group" = ?`, grp)
 	}
 	q.Joins(`LEFT JOIN titles t ON t."group" = full_records."group" AND t.single_number = full_records.single_number AND t.org_album_name = ''`).
-		Select(`full_records."group", full_records.single_number, full_records.single_name, ` +
+		Select(`full_records."group", full_records.single_number, full_records.single_name, full_records.event_key, ` +
 			`COALESCE(TO_CHAR(t.release_date, 'YYYY-MM-DD'), '') as release_date, ` +
 			`SUM(full_records.applied_count) as total_applied, SUM(full_records.won_count) as total_won, ` +
 			`ROUND(SUM(full_records.won_count)::numeric / NULLIF(SUM(full_records.applied_count),0) * 100, 1) as win_rate`).
-		Group(`full_records."group", full_records.single_number, full_records.single_name, t.release_date`).
+		Group(`full_records."group", full_records.single_number, full_records.single_name, full_records.event_key, t.release_date`).
 		Order(`full_records."group", full_records.single_number DESC`).
 		Scan(&rows)
 

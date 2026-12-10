@@ -232,7 +232,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { getFullOverallStats, getFullStatsByMember, getFullDetailStats, getFullStatsBySingle, getFullStatsByRegion } from '../api/index'
 import { sortMembersByGroupAndGen, getMemberInfo, memberOrderIndex } from '../utils/members'
-import { buildDetailSingleOptions, buildDetailRows } from '../utils/fullDetail'
+import { buildDetailSingleOptions, buildDetailRows, splitEventValue } from '../utils/fullDetail'
 
 const GROUP_COLORS  = { nogizaka46: '#9333ea', sakurazaka46: '#ec4899', hinatazaka46: '#0ea5e9' }
 const REGION_COLORS = { '関東': '#2563eb', '地方': '#f97316', 'その他': '#9ca3af' }
@@ -260,7 +260,7 @@ const openSections = ref(['type', 'region', 'member'])
 
 const detailFilterGroup = ref('')
 const detailMember   = ref('')
-const detailSingle   = ref('')   // `${group}:${single_number}`，團體一起帶避免不同團體同號撞在一起
+const detailSingle   = ref('')   // `${group}:${event_key}`，團體一起帶避免不同團體同號撞在一起
 const singleList     = ref([])
 const detailActiveOnly = ref(false)
 const detailType     = ref('実体')
@@ -380,9 +380,10 @@ async function loadDetail() {
     const params = {}
     if (detailMember.value) params.member = detailMember.value
     if (detailSingle.value) {
-      const [group, num] = detailSingle.value.split(':')
+      // 值是 `${group}:${event_key}`（活動代號，專輯的單曲號都是 0 分不開，見 CLAUDE.md #146）
+      const { group, event_key } = splitEventValue(detailSingle.value)
       params.group = group
-      params.single_number = num
+      params.event_key = event_key
     }
     if (detailType.value)   params.event_type = detailType.value
     if (detailRegion.value) params.region = detailRegion.value

@@ -35,7 +35,9 @@
             <el-option label="指定單曲" value="single" />
             <el-option v-if="del.recordType !== 'prizes'" label="指定日期範圍" value="date" />
           </el-select>
-          <el-input v-if="del.mode === 'single'" v-model="del.singleNumber" placeholder="單曲號" style="width:100px" type="number" @change="clearPreview" />
+          <el-input v-if="del.mode === 'single'" v-model="del.singleNumber" :placeholder="isFullDelType ? '單曲號或活動代號' : '單曲號'"
+            :style="{ width: isFullDelType ? '150px' : '100px' }" :type="isFullDelType ? 'text' : 'number'" @change="clearPreview" />
+          <span v-if="del.mode === 'single' && isFullDelType" class="sub-text">專輯填活動代號（例：5thAL）</span>
           <el-date-picker
             v-if="del.mode === 'date'"
             v-model="del.dateRange"
@@ -131,7 +133,7 @@
                 <template #default="{ row }">{{ groupLabel(row.group) }}</template>
               </el-table-column>
               <el-table-column label="單曲" min-width="70">
-                <template #default="{ row }">{{ row.single_number }}單</template>
+                <template #default="{ row }">{{ shortEventLabel(row) }}</template>
               </el-table-column>
               <el-table-column label="獎品" min-width="140">
                 <template #default="{ row }">{{ formatPrizeName(row.prize_code) }}</template>
@@ -189,7 +191,7 @@
         <p class="sub-text">
           登記「從某張單曲開始，握手券單價變成多少」，不用每張單曲都登記——之後新單曲只要還沒漲價，
           會自動沿用最新的級距。一行一筆，格式：<code>團體代碼,起始單曲號,單價</code>。
-          起始單曲號填 <code>0</code> 代表<strong>全握專輯的單價</strong>（例：<code>nogizaka46,0,3000</code>），只套用在專輯，不影響單曲。
+          全握專輯每張各自登記，第二欄改填<strong>活動代號</strong>（例：<code>nogizaka46,5thAL,3000</code>），只套用在那張專輯，不影響單曲。
         </p>
 
         <!-- 尚未對應價格：全站有全握資料但查不到單價的單曲／專輯，直接填單價送出 -->
@@ -214,7 +216,7 @@
           </el-table-column>
           <el-table-column label="說明" min-width="200">
             <template #default="{ row }">
-              <span class="sub-text">{{ row.single_number === 0 ? '設定這個團體的專輯單價' : `登記「從 ${row.single_number} 單開始」的級距，之後的單曲沿用到下一個級距為止` }}</span>
+              <span class="sub-text">{{ row.single_number === 0 ? `設定這張專輯（${row.event_key}）的單價` : `登記「從 ${row.single_number} 單開始」的級距，之後的單曲沿用到下一個級距為止` }}</span>
             </template>
           </el-table-column>
         </el-table>
@@ -238,7 +240,7 @@
             <template #default="{ row }">{{ groupLabel(row.group) }}</template>
           </el-table-column>
           <el-table-column label="起始單曲號" min-width="90">
-            <template #default="{ row }">{{ row.from_single_number === 0 ? '專輯' : row.from_single_number }}</template>
+            <template #default="{ row }">{{ tierTarget(row) }}</template>
           </el-table-column>
           <el-table-column prop="unit_price" label="單價" min-width="80" />
           <el-table-column label="" min-width="60">
@@ -283,8 +285,9 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { shortEventLabel } from '../utils/fullDetail'
 import { getAdminUsers, deleteUserRecords, deleteUserFullRecords, deleteUserPurchases, deleteUserSignEvents, deleteUserPrizes, previewUserRecords, previewUserFullRecords, previewUserPurchases, previewUserSignEvents, previewUserPrizes, getAdminScrapeLogs, normalizeMemberNames, getStatus, updateStatus, getPriceTiers, getUnpricedSingles, bulkSetPriceTiers, deletePriceTier } from '../api/index'
 
 const GROUP_LABELS = { nogizaka46: '乃木坂46', sakurazaka46: '櫻坂46', hinatazaka46: '日向坂46' }
@@ -370,10 +373,19 @@ const previewPage     = ref(1)
 const previewExecuted = ref(false)
 const previewLoading  = ref(false)
 
+// 全握／簽名會／商品抽選可以用活動代號（例：5thAL）指定：專輯的單曲號都是 0，
+// 只填 0 會把同團體所有專輯一起刪掉（見 CLAUDE.md #146）。個握／花費沒有活動代號，維持只能填單曲號
+const FULL_DEL_TYPES = ['full-records', 'sign-events', 'prizes']
+const isFullDelType = computed(() => FULL_DEL_TYPES.includes(del.value.recordType))
+
 function buildDelParams() {
   const params = {}
   if (del.value.group)        params.group         = del.value.group
-  if (del.value.mode === 'single' && del.value.singleNumber) params.single_number = del.value.singleNumber
+  const single = String(del.value.singleNumber ?? '').trim()
+  if (del.value.mode === 'single' && single) {
+    if (/^\d+$/.test(single) || !isFullDelType.value) params.single_number = single
+    else params.event_key = single
+  }
   if (del.value.mode === 'date' && del.value.dateRange?.length === 2) {
     params.date_from = del.value.dateRange[0]
     params.date_to   = del.value.dateRange[1]
@@ -481,7 +493,7 @@ async function copyExample(text) {
   }
 }
 
-const PRICE_TIER_EXAMPLE = 'nogizaka46,1,1900\nnogizaka46,34,2000'
+const PRICE_TIER_EXAMPLE = 'nogizaka46,1,1900\nnogizaka46,34,2000\nnogizaka46,5thAL,3000'
 const priceTiers        = ref([])
 const bulkPriceText     = ref('')
 const bulkPriceLoading  = ref(false)
@@ -504,7 +516,12 @@ async function loadUnpriced() {
   } catch {}
 }
 function unpricedLabel(row) {
-  return formatSingle(row.single_name) || (row.single_number ? `${row.single_number}單` : '專輯')
+  return formatSingle(row.single_name) || shortEventLabel(row)
+}
+// 級距表的「起始單曲號」欄：指定活動的單價（專輯）顯示「專輯 5thAL」
+function tierTarget(row) {
+  if (row.event_key) return `專輯 ${row.event_key}`
+  return row.from_single_number
 }
 async function saveUnpriced(row) {
   const price = parseInt(row._price)
@@ -514,7 +531,11 @@ async function saveUnpriced(row) {
   }
   row._saving = true
   try {
-    await bulkSetPriceTiers([{ group: row.group, from_single_number: row.single_number, unit_price: price }])
+    // 專輯用活動代號登記（每張各自一個單價），單曲登記「從這張單開始」的級距
+    const tier = row.single_number === 0
+      ? { group: row.group, from_single_number: 0, event_key: row.event_key, unit_price: price }
+      : { group: row.group, from_single_number: row.single_number, unit_price: price }
+    await bulkSetPriceTiers([tier])
     ElMessage.success(`已設定 ${groupLabel(row.group)} ${unpricedLabel(row)} ${price} 元`)
     await loadPriceTiers()
   } catch (e) {
@@ -538,7 +559,12 @@ async function submitBulkPriceTiers() {
       return
     }
     const [group, fromSingle, price] = parts.map(p => p.trim())
-    tiers.push({ group, from_single_number: parseInt(fromSingle) || 0, unit_price: parseInt(price) || 0 })
+    // 第二欄是數字 → 單曲級距；不是數字（例：5thAL）→ 那張專輯的單價
+    if (/^\d+$/.test(fromSingle)) {
+      tiers.push({ group, from_single_number: parseInt(fromSingle), unit_price: parseInt(price) || 0 })
+    } else {
+      tiers.push({ group, from_single_number: 0, event_key: fromSingle, unit_price: parseInt(price) || 0 })
+    }
   }
 
   bulkPriceLoading.value = true
@@ -556,7 +582,7 @@ async function submitBulkPriceTiers() {
 
 async function removePriceTier(row) {
   try {
-    const what = row.from_single_number === 0 ? '專輯' : `從 ${row.from_single_number} 單開始`
+    const what = row.event_key ? `專輯 ${row.event_key}` : `從 ${row.from_single_number} 單開始`
     await ElMessageBox.confirm(`確定要刪除「${groupLabel(row.group)} ${what} ${row.unit_price} 元」這筆級距？`, '刪除確認', { confirmButtonText: '確定刪除', cancelButtonText: '取消', type: 'warning' })
   } catch { return }
   try {

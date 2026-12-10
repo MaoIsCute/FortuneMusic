@@ -61,6 +61,7 @@ func isSignOrderID(orderID string) bool {
 type PrizePayload struct {
 	Group        string `json:"group"`
 	SingleNumber int    `json:"single_number"`
+	EventKey     string `json:"event_key"` // 活動代號（擴充功能 3.6 起才有），見 models.FullRecord.EventKey
 	PrizeCode    string `json:"prize_code"`
 	MemberName   string `json:"member_name"`
 	AppliedCount int    `json:"applied_count"`
@@ -84,6 +85,7 @@ func PushFullRecords(c *gin.Context) {
 		Group        string  `json:"group"`
 		SingleNumber int     `json:"single_number"`
 		SingleName   string  `json:"single_name"`
+		EventKey     string  `json:"event_key"` // 活動代號（擴充功能 3.6 起才有），見 models.FullRecord.EventKey
 		EventType    string  `json:"event_type"`
 		Venue        string  `json:"venue"`
 		EventDate    string  `json:"event_date"`
@@ -126,6 +128,10 @@ func PushFullRecords(c *gin.Context) {
 	// event_date 補零成 "YYYY/MM/DD"，讓字串排序/範圍比較等於真正的日期先後順序，見 CLAUDE.md #123
 	for i := range req.Records {
 		req.Records[i].EventDate = normalizeEventDate(req.Records[i].EventDate)
+		req.Records[i].EventKey = resolveEventKey(req.Records[i].EventKey, req.Records[i].SingleNumber)
+	}
+	for i := range req.Prizes {
+		req.Prizes[i].EventKey = resolveEventKey(req.Prizes[i].EventKey, req.Prizes[i].SingleNumber)
 	}
 
 	now := time.Now()
@@ -134,7 +140,7 @@ func PushFullRecords(c *gin.Context) {
 	// 全握/簽名會的 single_name 原本只是擴充功能端拿「目前掃描到第幾張單曲頁」湊出的空白模板
 	// （例："17thシングル"，不含書名號標題），從來沒有查過 titles 表——個握/花費（PushRecords/
 	// PushPurchases）早就有這個查表邏輯，全握這邊漏掉了。只處理單曲（single_number > 0），
-	// 全握目前的抓取方式是照單曲編號逐頁掃描，不會有專輯（single_number = 0）的情況
+	// 專輯（single_number = 0）的名稱是擴充功能 GROUP_FULL_ALBUMS 寫好的完整名稱，不用查表
 	resolveSingleName := func(group string, singleNumber int, fallback string) string {
 		if singleNumber > 0 {
 			if corrected, ok := titleMaps.Singles[titleKey{Group: group, SingleNumber: singleNumber}]; ok {
@@ -201,6 +207,9 @@ func PushFullRecords(c *gin.Context) {
 				if existing.Pending != r.Pending {
 					changed["pending"] = r.Pending
 				}
+				if r.EventKey != "" && existing.EventKey != r.EventKey {
+					changed["event_key"] = r.EventKey
+				}
 				// 只在這次有讀到每口張數時才更新：活動設定檔讀失敗會送 0，不能把已知的值洗掉
 				if r.SerialsPerEntry > 0 && existing.SerialsPerEntry != r.SerialsPerEntry {
 					changed["serials_per_entry"] = r.SerialsPerEntry
@@ -240,6 +249,7 @@ func PushFullRecords(c *gin.Context) {
 				Group:        r.Group,
 				SingleNumber: r.SingleNumber,
 				SingleName:   resolveSingleName(r.Group, r.SingleNumber, r.SingleName),
+				EventKey:     r.EventKey,
 				EventType:    r.EventType,
 				Venue:        venue,
 				EventDate:    r.EventDate,
@@ -268,6 +278,9 @@ func PushFullRecords(c *gin.Context) {
 			}
 			if existing.Pending != r.Pending {
 				changed["pending"] = r.Pending
+			}
+			if r.EventKey != "" && existing.EventKey != r.EventKey {
+				changed["event_key"] = r.EventKey
 			}
 			if r.SerialsPerEntry > 0 && existing.SerialsPerEntry != r.SerialsPerEntry {
 				changed["serials_per_entry"] = r.SerialsPerEntry
@@ -303,6 +316,7 @@ func PushFullRecords(c *gin.Context) {
 			Group:        r.Group,
 			SingleNumber: r.SingleNumber,
 			SingleName:   r.SingleName,
+			EventKey:     r.EventKey,
 			EventType:    r.EventType,
 			Venue:        venue,
 			EventDate:    r.EventDate,
@@ -378,9 +392,20 @@ func pushSerialCounts(userID uint, accountKey string, payload []SerialPayload, n
 	}
 }
 
+// resolveEventKey 補上沒帶活動代號的單曲（理論上 3.6 以上的擴充功能都會帶，這只是保險）；
+// 專輯的代號沒有規則可推，沒帶就維持空字串
+func resolveEventKey(eventKey string, singleNumber int) string {
+	if eventKey == "" && singleNumber > 0 {
+		return models.SingleEventKey(singleNumber)
+	}
+	return eventKey
+}
+
+// prizeKey 含 EventKey：prize_code 是通用代碼，同一團體兩張專輯（single_number 都是 0）要靠活動代號分開（見 #146）
 type prizeKey struct {
 	Group        string
 	SingleNumber int
+	EventKey     string
 	PrizeCode    string
 	MemberName   string
 }
@@ -409,7 +434,7 @@ func pushPrizes(userID uint, accountKey string, payload []PrizePayload, now time
 	existingMap := make(map[prizeKey]*models.Prize, len(existing))
 	for i := range existing {
 		e := &existing[i]
-		k := prizeKey{e.Group, e.SingleNumber, e.PrizeCode, e.MemberName}
+		k := prizeKey{e.Group, e.SingleNumber, e.EventKey, e.PrizeCode, e.MemberName}
 		if prev, ok := existingMap[k]; ok && prev.AccountKey == accountKey {
 			continue
 		}
@@ -419,7 +444,7 @@ func pushPrizes(userID uint, accountKey string, payload []PrizePayload, now time
 	newPrizes := map[prizeKey]models.Prize{}
 	for _, p := range payload {
 		member := normalizeMember(p.MemberName)
-		key := prizeKey{p.Group, p.SingleNumber, p.PrizeCode, member}
+		key := prizeKey{p.Group, p.SingleNumber, p.EventKey, p.PrizeCode, member}
 		if e, ok := existingMap[key]; ok {
 			changed := map[string]any{}
 			if e.AccountKey != accountKey {
@@ -447,6 +472,7 @@ func pushPrizes(userID uint, accountKey string, payload []PrizePayload, now time
 			AccountKey:   accountKey,
 			Group:        p.Group,
 			SingleNumber: p.SingleNumber,
+			EventKey:     p.EventKey,
 			PrizeCode:    p.PrizeCode,
 			MemberName:   member,
 			AppliedCount: p.AppliedCount,
@@ -532,6 +558,9 @@ func GetSignEvents(c *gin.Context) {
 	if sn := c.Query("single_number"); sn != "" {
 		query = query.Where("single_number = ?", sn)
 	}
+	if ek := c.Query("event_key"); ek != "" {
+		query = query.Where("event_key = ?", ek)
+	}
 
 	var total int64
 	query.Count(&total)
@@ -569,6 +598,9 @@ func GetFullRecords(c *gin.Context) {
 	}
 	if sn := c.Query("single_number"); sn != "" {
 		query = query.Where("single_number = ?", sn)
+	}
+	if ek := c.Query("event_key"); ek != "" {
+		query = query.Where("event_key = ?", ek)
 	}
 	if lr := c.Query("lottery_round"); lr != "" {
 		query = query.Where("lottery_round = ?", lr)

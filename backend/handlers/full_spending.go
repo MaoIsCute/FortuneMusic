@@ -3,6 +3,8 @@ package handlers
 import (
 	"net/http"
 	"sort"
+	"strconv"
+	"strings"
 
 	"fortune-tracker/db"
 	"fortune-tracker/models"
@@ -27,24 +29,26 @@ func loadPriceTiersByGroup() map[string][]models.PriceTier {
 	return byGroup
 }
 
-// resolveUnitPrice 找「該團體裡 from_single_number <= singleNumber 且最接近」的級距單價。
-// 沒有任何級距涵蓋這張單曲（例如比登記過的最早級距還早）時，ok 回傳 false。
+// resolveUnitPrice 先找「指定這個活動」（event_key 相同）的單價，沒有的話單曲再找
+// 「該團體裡 from_single_number <= singleNumber 且最接近」的級距單價。查不到時 ok 回傳 false。
 //
-// from_single_number = 0 是「專輯單價」的特殊級距：全握專輯的 single_number 都是 0（見 CLAUDE.md #140），
-// 專輯價格跟單曲不同（乃木坂 5thAL 一張 3000 円），所以單曲號 0 只查 from = 0 那一筆，
-// 單曲查價時則跳過它，否則「從 0 開始 3000」會變成所有比最早級距還舊的單曲都算 3000
-func resolveUnitPrice(byGroup map[string][]models.PriceTier, group string, singleNumber int) (price int, ok bool) {
+// 全握專輯的 single_number 都是 0（見 CLAUDE.md #140），價格也跟單曲不同（乃木坂 5thAL 一張 3000 円），
+// 所以專輯只認指定活動的單價、不套級距；級距也只看沒有指定活動的那些（見 #146，
+// 原本是用 from = 0 當「專輯單價」，同一團體只能有一個專輯價）
+func resolveUnitPrice(byGroup map[string][]models.PriceTier, group string, singleNumber int, eventKey string) (price int, ok bool) {
 	tiers := byGroup[group]
-	if singleNumber == 0 {
+	if eventKey != "" {
 		for _, t := range tiers {
-			if t.FromSingleNumber == 0 {
+			if t.EventKey == eventKey {
 				return t.UnitPrice, true
 			}
 		}
+	}
+	if singleNumber == 0 {
 		return 0, false
 	}
 	for i := len(tiers) - 1; i >= 0; i-- {
-		if tiers[i].FromSingleNumber == 0 {
+		if tiers[i].EventKey != "" || tiers[i].FromSingleNumber == 0 {
 			continue
 		}
 		if tiers[i].FromSingleNumber <= singleNumber {
@@ -60,13 +64,13 @@ func GetPriceTiers(c *gin.Context) {
 		return
 	}
 	var tiers []models.PriceTier
-	db.DB.Order(`"group", from_single_number`).Find(&tiers)
+	db.DB.Order(`"group", from_single_number, event_key`).Find(&tiers)
 	c.JSON(http.StatusOK, tiers)
 }
 
 // GetUnpricedSingles 列出全站有全握資料（握手、簽名會、商品抽選、序號快照，所有使用者）但找不到對應單價的
 // 單曲／專輯，管理者限定。後台「全握價格設定」用這份清單讓管理者直接填單價：單曲送 from_single_number = 單曲號
-// 的級距、專輯送 0（專輯單價，見 resolveUnitPrice）。users 是有這張資料的使用者數，方便判斷優先補哪張
+// 的級距、專輯送 from 0 + event_key（指定活動的單價，見 resolveUnitPrice）。users 是有這張資料的使用者數，方便判斷優先補哪張
 func GetUnpricedSingles(c *gin.Context) {
 	if !checkAdmin(c) {
 		return
@@ -75,32 +79,34 @@ func GetUnpricedSingles(c *gin.Context) {
 		Group        string `json:"group"`
 		SingleNumber int    `json:"single_number"`
 		SingleName   string `json:"single_name"`
+		EventKey     string `json:"event_key"`
 		Users        int    `json:"users"`
 	}
 	var rows []row
 	db.DB.Raw(`
-		SELECT "group", single_number, MAX(single_name) AS single_name, COUNT(DISTINCT user_id) AS users
+		SELECT "group", single_number, event_key, MAX(single_name) AS single_name, COUNT(DISTINCT user_id) AS users
 		FROM (
-			SELECT "group", single_number, single_name, user_id FROM full_records
-			UNION ALL SELECT "group", single_number, single_name, user_id FROM sign_events
-			UNION ALL SELECT "group", single_number, single_name, user_id FROM full_serial_counts
-			UNION ALL SELECT "group", single_number, '' AS single_name, user_id FROM prizes
+			SELECT "group", single_number, event_key, single_name, user_id FROM full_records
+			UNION ALL SELECT "group", single_number, event_key, single_name, user_id FROM sign_events
+			UNION ALL SELECT "group", single_number, event_key, single_name, user_id FROM full_serial_counts
+			UNION ALL SELECT "group", single_number, event_key, '' AS single_name, user_id FROM prizes
 		) s
 		WHERE "group" <> ''
-		GROUP BY "group", single_number
-		ORDER BY "group", single_number DESC`).Scan(&rows)
+		GROUP BY "group", single_number, event_key
+		ORDER BY "group", single_number DESC, event_key DESC`).Scan(&rows)
 
 	tiers := loadPriceTiersByGroup()
 	unpriced := []row{}
 	for _, r := range rows {
-		if _, ok := resolveUnitPrice(tiers, r.Group, r.SingleNumber); !ok {
+		if _, ok := resolveUnitPrice(tiers, r.Group, r.SingleNumber, r.EventKey); !ok {
 			unpriced = append(unpriced, r)
 		}
 	}
 	c.JSON(http.StatusOK, unpriced)
 }
 
-// BulkSetPriceTiers 批次登記/更新級距設定（依 group+from_single_number upsert），管理者限定。
+// BulkSetPriceTiers 批次登記/更新級距設定（依 group+from_single_number+event_key upsert），管理者限定。
+// 專輯一定要帶 event_key（from 0 又沒指定活動的級距不會被任何查價用到，直接跳過）
 func BulkSetPriceTiers(c *gin.Context) {
 	if !checkAdmin(c) {
 		return
@@ -108,6 +114,7 @@ func BulkSetPriceTiers(c *gin.Context) {
 	type tierEntry struct {
 		Group            string `json:"group" binding:"required"`
 		FromSingleNumber int    `json:"from_single_number"`
+		EventKey         string `json:"event_key"`
 		UnitPrice        int    `json:"unit_price"`
 	}
 	var req struct {
@@ -120,12 +127,16 @@ func BulkSetPriceTiers(c *gin.Context) {
 
 	applied := 0
 	for _, t := range req.Tiers {
-		if t.Group == "" || t.UnitPrice <= 0 {
+		t.EventKey = strings.TrimSpace(t.EventKey)
+		if t.Group == "" || t.UnitPrice <= 0 || (t.FromSingleNumber <= 0 && t.EventKey == "") {
 			continue
 		}
+		if t.EventKey != "" {
+			t.FromSingleNumber = 0 // 指定活動的單價跟級距無關，固定存 0，避免同一個活動登記出兩筆
+		}
 		var existing models.PriceTier
-		if db.DB.Where(`"group" = ? AND from_single_number = ?`, t.Group, t.FromSingleNumber).First(&existing).Error != nil {
-			db.DB.Create(&models.PriceTier{Group: t.Group, FromSingleNumber: t.FromSingleNumber, UnitPrice: t.UnitPrice})
+		if db.DB.Where(`"group" = ? AND from_single_number = ? AND event_key = ?`, t.Group, t.FromSingleNumber, t.EventKey).First(&existing).Error != nil {
+			db.DB.Create(&models.PriceTier{Group: t.Group, FromSingleNumber: t.FromSingleNumber, EventKey: t.EventKey, UnitPrice: t.UnitPrice})
 		} else {
 			db.DB.Model(&existing).Update("unit_price", t.UnitPrice)
 		}
@@ -167,6 +178,7 @@ type fullSpendingRound struct {
 type fullSpendingSingle struct {
 	SingleNumber int    `json:"single_number"`
 	SingleName   string `json:"single_name"`
+	EventKey     string `json:"event_key"`
 	UnitPrice    int    `json:"unit_price"`
 	HasPrice     bool   `json:"has_price"`
 	AppliedCount int    `json:"applied_count"`
@@ -202,23 +214,24 @@ func GetFullSpendingTree(c *gin.Context) {
 		Order("single_number DESC, lottery_round ASC, event_date ASC, session ASC, member_name ASC").
 		Find(&records)
 
-	// 序號數依 (group, single_number) 加總：同一個使用者可能綁定多個 Fortune 帳號，各帳號各有一份快照。
-	// 專輯的 single_number 都是 0，同一團體目前只有一張全握專輯，所以這樣併還不會混到（見 CLAUDE.md #140）
+	// 單曲／專輯一律用 (group, event_key) 當鍵：專輯的 single_number 都是 0，同一團體兩張專輯只能靠活動代號分開（見 #146）。
+	// 序號數依這個鍵加總：同一個使用者可能綁定多個 Fortune 帳號，各帳號各有一份快照
 	type serialAgg struct {
 		used, unused int
+		num          int
 		name         string
 	}
 	type singleKey struct {
 		group string
-		num   int
+		event string
 	}
 	var serialRows []models.FullSerialCount
 	db.DB.Where("user_id = ?", userID).Find(&serialRows)
 	serials := map[singleKey]*serialAgg{}
 	for _, s := range serialRows {
-		k := singleKey{s.Group, s.SingleNumber}
+		k := singleKey{s.Group, s.EventKey}
 		if serials[k] == nil {
-			serials[k] = &serialAgg{name: s.SingleName}
+			serials[k] = &serialAgg{num: s.SingleNumber, name: s.SingleName}
 		}
 		serials[k].used += s.UsedCount
 		serials[k].unused += s.UnusedCount
@@ -228,36 +241,37 @@ func GetFullSpendingTree(c *gin.Context) {
 
 	groupOrder := []string{}
 	groupMap := map[string]*fullSpendingGroup{}
-	singleOrder := map[string][]int{}
-	singleMap := map[string]map[int]*fullSpendingSingle{}
+	singleOrder := map[string][]string{}
+	singleMap := map[string]map[string]*fullSpendingSingle{}
 
-	ensureSingle := func(g string, num int, name string) *fullSpendingSingle {
+	ensureSingle := func(g string, num int, eventKey, name string) *fullSpendingSingle {
 		if _, ok := groupMap[g]; !ok {
 			groupMap[g] = &fullSpendingGroup{Group: g}
 			groupOrder = append(groupOrder, g)
-			singleOrder[g] = []int{}
-			singleMap[g] = map[int]*fullSpendingSingle{}
+			singleOrder[g] = []string{}
+			singleMap[g] = map[string]*fullSpendingSingle{}
 		}
-		if _, ok := singleMap[g][num]; !ok {
-			price, hasPrice := resolveUnitPrice(priceTiers, g, num)
-			singleMap[g][num] = &fullSpendingSingle{
+		if _, ok := singleMap[g][eventKey]; !ok {
+			price, hasPrice := resolveUnitPrice(priceTiers, g, num, eventKey)
+			singleMap[g][eventKey] = &fullSpendingSingle{
 				SingleNumber: num,
 				SingleName:   name,
+				EventKey:     eventKey,
 				UnitPrice:    price,
 				HasPrice:     hasPrice,
 				Rounds:       []fullSpendingRound{},
 			}
-			singleOrder[g] = append(singleOrder[g], num)
+			singleOrder[g] = append(singleOrder[g], eventKey)
 		}
-		if singleMap[g][num].SingleName == "" && name != "" {
-			singleMap[g][num].SingleName = name
+		if singleMap[g][eventKey].SingleName == "" && name != "" {
+			singleMap[g][eventKey].SingleName = name
 		}
-		return singleMap[g][num]
+		return singleMap[g][eventKey]
 	}
 
 	for _, r := range records {
 		g := r.Group
-		single := ensureSingle(g, r.SingleNumber, r.SingleName)
+		single := ensureSingle(g, r.SingleNumber, r.EventKey, r.SingleName)
 		grp := groupMap[g]
 
 		cost := 0
@@ -297,8 +311,8 @@ func GetFullSpendingTree(c *gin.Context) {
 
 	// 簽名會、商品抽選也是拿 CD 序號去應募的，張數一起算進「1抽」（使用者要求：抽次那列看的是真正用掉的張數）。
 	// applied_count 本來就是張數（history2 的 count），不用再乘每口張數
-	addToFirstRound := func(g string, num int, name string, m fullSpendingMember) {
-		single := ensureSingle(g, num, name)
+	addToFirstRound := func(g string, num int, eventKey, name string, m fullSpendingMember) {
+		single := ensureSingle(g, num, eventKey, name)
 		cost := 0
 		if single.HasPrice {
 			cost = m.AppliedCount * single.UnitPrice
@@ -330,7 +344,7 @@ func GetFullSpendingTree(c *gin.Context) {
 		Order("single_number DESC, event_date ASC, member_name ASC").
 		Find(&signs)
 	for _, s := range signs {
-		addToFirstRound(s.Group, s.SingleNumber, s.SingleName, fullSpendingMember{
+		addToFirstRound(s.Group, s.SingleNumber, s.EventKey, s.SingleName, fullSpendingMember{
 			Kind:            "sign",
 			MemberName:      s.MemberName,
 			EventDate:       s.EventDate,
@@ -346,7 +360,7 @@ func GetFullSpendingTree(c *gin.Context) {
 		Order("single_number DESC, prize_code ASC, member_name ASC").
 		Find(&prizes)
 	for _, p := range prizes {
-		addToFirstRound(p.Group, p.SingleNumber, "", fullSpendingMember{
+		addToFirstRound(p.Group, p.SingleNumber, p.EventKey, "", fullSpendingMember{
 			Kind:            "prize",
 			PrizeCode:       p.PrizeCode,
 			MemberName:      p.MemberName,
@@ -357,23 +371,27 @@ func GetFullSpendingTree(c *gin.Context) {
 
 	// 有序號、但完全沒有應募紀錄的活動（序號都還沒拿去應募）也要列出來，它一樣花了錢
 	for k, s := range serials {
-		ensureSingle(k.group, k.num, s.name)
+		ensureSingle(k.group, s.num, k.event, s.name)
 	}
 
 	result := make([]fullSpendingGroup, 0, len(groupOrder))
 	for _, g := range groupOrder {
 		grp := groupMap[g]
-		// 單曲號新的在前、專輯（0）最後；應募紀錄本來就是這個順序，補進來的序號活動要重排
+		// 單曲號新的在前、專輯（0）最後，專輯之間依代號開頭的張數新的在前（5thAL 在 4thAL 前）；
+		// 應募紀錄本來就是單曲號的順序，補進來的序號活動要重排
 		sort.SliceStable(singleOrder[g], func(i, j int) bool {
-			a, b := singleOrder[g][i], singleOrder[g][j]
-			if (a == 0) != (b == 0) {
-				return b == 0
+			a, b := singleMap[g][singleOrder[g][i]], singleMap[g][singleOrder[g][j]]
+			if (a.SingleNumber == 0) != (b.SingleNumber == 0) {
+				return b.SingleNumber == 0
 			}
-			return a > b
+			if a.SingleNumber != b.SingleNumber {
+				return a.SingleNumber > b.SingleNumber
+			}
+			return leadingNumber(a.EventKey) > leadingNumber(b.EventKey)
 		})
-		for _, sn := range singleOrder[g] {
-			single := singleMap[g][sn]
-			if s, ok := serials[singleKey{g, sn}]; ok {
+		for _, ek := range singleOrder[g] {
+			single := singleMap[g][ek]
+			if s, ok := serials[singleKey{g, ek}]; ok {
 				single.UsedCount, single.UnusedCount = s.used, s.unused
 				single.SerialCount = s.used + s.unused
 				single.CostBasis = "serial"
@@ -392,4 +410,14 @@ func GetFullSpendingTree(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, result)
+}
+
+// leadingNumber 取出活動代號開頭的數字（"5thAL" → 5），專輯之間排序用；沒有數字回 0
+func leadingNumber(s string) int {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	n, _ := strconv.Atoi(s[:i])
+	return n
 }

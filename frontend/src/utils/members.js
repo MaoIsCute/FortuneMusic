@@ -94,8 +94,8 @@ export const MEMBERS = {
   '冨里奈央':             { gen: 5, active: true, group: 'nogizaka46', kana: 'とみさとなお' },
   '中西アルノ':           { gen: 5, active: true, group: 'nogizaka46', kana: 'なかにしあるの' },
   // 6期
-  '愛宕心響':             { gen: 6, active: true, group: 'nogizaka46', kana: 'おたぎここね' },
   '大越ひなの':           { gen: 6, active: true, group: 'nogizaka46', kana: 'おおこしひなの' },
+  '愛宕心響':             { gen: 6, active: true, group: 'nogizaka46', kana: 'おたぎここね' },
   '小津玲奈':             { gen: 6, active: true, group: 'nogizaka46', kana: 'おづれいな' },
   '海邉朱莉':             { gen: 6, active: true, group: 'nogizaka46', kana: 'かいべあかり' },
   '川端晃菜':             { gen: 6, active: true, group: 'nogizaka46', kana: 'かわばたひな' },

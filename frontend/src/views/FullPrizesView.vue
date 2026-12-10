@@ -35,7 +35,7 @@
           </template>
         </el-table-column>
         <el-table-column label="單曲" min-width="70" sortable sort-by="single_number">
-          <template #default="{ row }">{{ row.single_number }}單</template>
+          <template #default="{ row }">{{ shortEventLabel(row) }}</template>
         </el-table-column>
         <el-table-column label="獎品" min-width="140" sortable sort-by="prize_code">
           <template #default="{ row }">{{ formatPrizeName(row.prize_code) }}</template>
@@ -72,6 +72,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { getPrizes, updatePrizeResult } from '../api/index'
+import { shortEventLabel } from '../utils/fullDetail'
 
 const GROUP_COLORS = { nogizaka46: '#9333ea', sakurazaka46: '#ec4899', hinatazaka46: '#0ea5e9' }
 const GROUP_LABELS = { nogizaka46: '乃木坂46', sakurazaka46: '櫻坂46', hinatazaka46: '日向坂46' }

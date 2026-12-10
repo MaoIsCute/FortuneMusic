@@ -33,7 +33,7 @@
           <el-option v-for="v in venueList" :key="v" :label="v" :value="v" />
         </el-select>
         <el-select v-model="filterSingle" placeholder="單曲" clearable @change="loadRecords" style="width:100px">
-          <el-option v-for="s in singleList" :key="`${s.group}:${s.single_number}`" :label="formatSingle(s.single_name)" :value="`${s.group}:${s.single_number}`">
+          <el-option v-for="s in singleList" :key="eventValue(s)" :label="formatSingle(s.single_name)" :value="eventValue(s)">
             <span :style="{ color: GROUP_COLORS[s.group || filterGroup] }">{{ formatSingle(s.single_name) }}</span>
           </el-option>
         </el-select>
@@ -99,6 +99,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { getFullRecords, getFullOverallStats, getFullStatsByMember, getFullStatsBySingle } from '../api/index'
 import { sortMembersByGroupAndGen } from '../utils/members'
+import { eventValue, splitEventValue, eventNumber, titleScore } from '../utils/fullDetail'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 
@@ -142,7 +143,14 @@ async function reloadFilterLists() {
   memberList.value = sortMembersByGroupAndGen([...nameGroupMap.entries()].map(([name, group]) => ({ name, group })))
   venueList.value = [...new Set((statsRes.data.by_type ?? []).map(r => r.venue).filter(v => v))]
   const GROUP_ORDER = { nogizaka46: 0, sakurazaka46: 1, hinatazaka46: 2 }
-  singleList.value = (singleRes.data ?? []).sort((a, b) => {
+  // 依單曲統計是依 (活動, single_name) 分組，同一張單新舊名稱不同時會回來兩列，依活動代號去重、優先留有『標題』的名稱
+  const byEvent = new Map()
+  for (const r of singleRes.data ?? []) {
+    if (!r.event_key) continue
+    const prev = byEvent.get(eventValue(r))
+    if (!prev || titleScore(r.single_name) > titleScore(prev.single_name)) byEvent.set(eventValue(r), r)
+  }
+  singleList.value = [...byEvent.values()].sort((a, b) => {
     const gd = (GROUP_ORDER[a.group] ?? 9) - (GROUP_ORDER[b.group] ?? 9)
     if (gd !== 0) return gd
     const rd_a = a.release_date || '', rd_b = b.release_date || ''
@@ -156,7 +164,7 @@ async function reloadFilterLists() {
       if (b.single_number === 0) return -1
       return a.single_number - b.single_number
     }
-    return (a.single_name ?? '').localeCompare(b.single_name ?? '', 'ja')
+    return eventNumber(a.event_key) - eventNumber(b.event_key)
   })
 }
 
@@ -200,14 +208,13 @@ async function fetchPage() {
   }
   if (filterType.value)   params.event_type = filterType.value
   if (filterVenue.value)  params.venue = filterVenue.value
-  if (filterSingle.value !== null) {
-    // 單曲下拉的 value 是 "group:single_number" 組合字串（不是純數字），因為三個團體各自從 1 開始
-    // 編號、號碼範圍會重疊——只送單曲號不夠，一定要一起帶團體，不然 GetFullRecords 的
-    // single_number 篩選會跨團體撈到同號碼的其他團體資料，見 CLAUDE.md #125（同一個問題
-    // RecordsView.vue 已經在 #113 修過）
-    const [sGroup, sNum] = filterSingle.value.split(':')
+  if (filterSingle.value) {
+    // 單曲下拉的 value 是 "group:event_key" 組合字串：三個團體各自從 1 開始編號、號碼範圍會重疊，
+    // 一定要一起帶團體（見 CLAUDE.md #125）；用活動代號不用單曲號，是因為專輯的單曲號都是 0，
+    // 同一團體兩張專輯只能靠代號分開（見 #146）
+    const { group: sGroup, event_key } = splitEventValue(filterSingle.value)
     params.group = sGroup
-    params.single_number = sNum
+    params.event_key = event_key
   }
   if (filterRound.value  !== null) params.lottery_round = filterRound.value
   const res = await getFullRecords(params)

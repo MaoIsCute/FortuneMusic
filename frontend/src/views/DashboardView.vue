@@ -570,7 +570,7 @@ import { useDataStore } from '../stores/data'
 import { useThemeStore } from '../stores/theme'
 import LockedState from '../components/LockedState.vue'
 import { getMemberInfo, sortMembersByGroupAndGen, memberOrderIndex } from '../utils/members'
-import { buildDetailSingleOptions, buildDetailRows } from '../utils/fullDetail'
+import { buildDetailSingleOptions, buildDetailRows, splitEventValue } from '../utils/fullDetail'
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
 import { LineChart, BarChart } from 'echarts/charts'
@@ -1157,7 +1157,7 @@ const fOpenSections = ref(['type', 'region', 'member'])
 
 const fDetailFilterGroup = ref('')
 const fDetailMember      = ref('')
-const fDetailSingle      = ref('')   // `${group}:${single_number}`
+const fDetailSingle      = ref('')   // `${group}:${event_key}`
 const fSingleList        = ref([])
 const fDetailActiveOnly  = ref(false)
 const fDetailType        = ref('実体')
@@ -1295,9 +1295,10 @@ async function fLoadDetail() {
     const params = {}
     if (fDetailMember.value) params.member = fDetailMember.value
     if (fDetailSingle.value) {
-      const [group, num] = fDetailSingle.value.split(':')
+      // 值是 `${group}:${event_key}`（活動代號，專輯的單曲號都是 0 分不開，見 CLAUDE.md #146）
+      const { group, event_key } = splitEventValue(fDetailSingle.value)
       params.group = group
-      params.single_number = num
+      params.event_key = event_key
     }
     if (fDetailType.value)   params.event_type = fDetailType.value
     if (fDetailRegion.value) params.region = fDetailRegion.value

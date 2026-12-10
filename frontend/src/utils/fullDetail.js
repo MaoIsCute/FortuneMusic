@@ -2,31 +2,59 @@
 
 const GROUP_ORDER = ['nogizaka46', 'sakurazaka46', 'hinatazaka46']
 
-function titleScore(name) {
+export function titleScore(name) {
   if (!name || name.includes('タイトル未定')) return 0
   return /[『「]/.test(name) ? 2 : 1
 }
 
+// 全握活動（單曲／專輯）的識別鍵：`${group}:${event_key}`。event_key 是 forTUNE meets 的活動代號
+// （"43rd"、"5thAL"），專輯的 single_number 都是 0，同一團體有兩張專輯時只能靠代號分開（見 CLAUDE.md #146）。
+// 下拉選項的 value 用這個，查詢時用 splitEventValue 拆回 group / event_key 送給後端
+export function eventValue(r) {
+  return `${r.group}:${r.event_key}`
+}
+export function splitEventValue(v) {
+  const i = v.indexOf(':')
+  return { group: v.slice(0, i), event_key: v.slice(i + 1) }
+}
+
+// 活動代號開頭的數字（"5thAL" → 5），專輯之間排序用
+export function eventNumber(eventKey) {
+  return parseInt(eventKey, 10) || 0
+}
+
+// 沒有單曲名稱可用時的簡短標示：單曲「43單」、專輯「5專」（跟 formatSingle 的專輯簡稱一致）
+export function shortEventLabel(r) {
+  if (r.single_number) return `${r.single_number}單`
+  const n = eventNumber(r.event_key)
+  return n ? `${n}專` : '專輯'
+}
+
+// 同一團體內的活動排序：單曲號新的在前、專輯排最後，專輯之間張數新的在前
+export function compareEventsDesc(a, b) {
+  if ((a.single_number === 0) !== (b.single_number === 0)) return a.single_number === 0 ? 1 : -1
+  if (a.single_number !== b.single_number) return b.single_number - a.single_number
+  return eventNumber(b.event_key) - eventNumber(a.event_key)
+}
+
 // 依單曲統計的回傳（可能同一張單有多種 single_name）整理成單曲下拉選項：
-// 依 團體:單曲號 去重，名稱優先取有書名號標題的版本，團體依固定順序、單曲號新的在前。
-// 全握專輯（例：乃木坂 5thAL）的單曲號是 0，排在該團體最後；目前每個團體只有一張全握專輯，
-// 同一團體之後若有第二張，會跟第一張併成同一個選項（後端也是用 single_number = 0 篩）
+// 依 團體:活動代號 去重，名稱優先取有書名號標題的版本，團體依固定順序、單曲號新的在前、專輯在該團體最後
 export function buildDetailSingleOptions(rows, formatSingle) {
   const map = new Map()
   for (const r of rows) {
-    if (r.single_number == null) continue
-    const key = `${r.group}:${r.single_number}`
+    if (!r.event_key) continue
+    const key = eventValue(r)
     const prev = map.get(key)
     if (!prev || titleScore(r.single_name) > titleScore(prev.single_name)) {
-      map.set(key, { key, group: r.group, single_number: r.single_number, single_name: r.single_name })
+      map.set(key, { key, group: r.group, single_number: r.single_number, event_key: r.event_key, single_name: r.single_name })
     }
   }
   return [...map.values()]
-    .map(s => ({ ...s, label: formatSingle(s.single_name) || (s.single_number ? `${s.single_number}單` : '專輯') }))
+    .map(s => ({ ...s, label: formatSingle(s.single_name) || shortEventLabel(s) }))
     .sort((a, b) => {
       const ga = GROUP_ORDER.indexOf(a.group), gb = GROUP_ORDER.indexOf(b.group)
       if (ga !== gb) return (ga < 0 ? 99 : ga) - (gb < 0 ? 99 : gb)
-      return b.single_number - a.single_number
+      return compareEventsDesc(a, b)
     })
 }
 
@@ -37,13 +65,14 @@ export function buildDetailSingleOptions(rows, formatSingle) {
 export function buildDetailRows(data, { member, bySingle, activeOnly, isActive, orderIndex }) {
   const map = {}
   for (const r of data) {
-    const key = `${r.group}:${r.single_number}:${r.member_name}:${r.venue}`
+    const key = `${r.group}:${r.event_key}:${r.member_name}:${r.venue}`
     if (!map[key]) {
       const names = r.member_name.split('・').map(n => n.trim()).filter(Boolean)
       const partners = names.filter(n => n !== member)
       map[key] = {
         group:         r.group,
         single_number: r.single_number,
+        event_key:     r.event_key,
         single_name:   r.single_name,
         member_name:   r.member_name,
         names,
@@ -62,10 +91,13 @@ export function buildDetailRows(data, { member, bySingle, activeOnly, isActive, 
 
   let rows = Object.values(map)
   if (!bySingle) {
+    // 單曲號舊的在前；專輯單曲號都是 0，彼此再依張數排，同一活動內依場地
     return rows.sort((a, b) =>
       a.single_number !== b.single_number
         ? a.single_number - b.single_number
-        : a.venue.localeCompare(b.venue)
+        : eventNumber(a.event_key) !== eventNumber(b.event_key)
+          ? eventNumber(a.event_key) - eventNumber(b.event_key)
+          : a.venue.localeCompare(b.venue)
     )
   }
 

@@ -22,8 +22,8 @@
           </el-option>
         </el-select>
         <el-select v-model="filterSingle" placeholder="單曲" clearable style="width:130px" @change="load">
-          <el-option v-for="s in filteredSingleOptions" :key="`${s.group}:${s.single_number}`"
-            :label="formatSingle(s.single_name) || `${s.single_number}單`" :value="`${s.group}:${s.single_number}`">
+          <el-option v-for="s in filteredSingleOptions" :key="eventValue(s)"
+            :label="formatSingle(s.single_name) || `${s.single_number}單`" :value="eventValue(s)">
             <span :style="{ color: GROUP_COLORS[s.group] }">{{ formatSingle(s.single_name) || `${s.single_number}單` }}</span>
           </el-option>
         </el-select>
@@ -83,6 +83,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { getSignEvents } from '../api/index'
 import { sortMembersByGroupAndGen } from '../utils/members'
+import { eventValue, splitEventValue, eventNumber } from '../utils/fullDetail'
 
 const GROUP_COLORS = { nogizaka46: '#9333ea', sakurazaka46: '#ec4899', hinatazaka46: '#0ea5e9' }
 const GROUP_LABELS = { nogizaka46: '乃木坂46', sakurazaka46: '櫻坂46', hinatazaka46: '日向坂46' }
@@ -128,14 +129,17 @@ async function reloadFilterLists() {
   const singleMap    = new Map()
   list.forEach(r => {
     r.member_name.split('・').forEach(n => { n = n.trim(); if (n) nameGroupMap.set(n, r.group || '') })
-    const key = `${r.group}:${r.single_number}`
-    if (!singleMap.has(key)) singleMap.set(key, { group: r.group, single_number: r.single_number, single_name: r.single_name })
+    // 用活動代號區分（專輯的單曲號都是 0，見 CLAUDE.md #146）
+    const key = eventValue(r)
+    if (!singleMap.has(key)) singleMap.set(key, { group: r.group, single_number: r.single_number, event_key: r.event_key, single_name: r.single_name })
   })
 
   memberList.value = sortMembersByGroupAndGen([...nameGroupMap.entries()].map(([name, group]) => ({ name, group })))
   singleList.value = [...singleMap.values()].sort((a, b) => {
     const gd = (GROUP_ORDER[a.group] ?? 9) - (GROUP_ORDER[b.group] ?? 9)
-    return gd !== 0 ? gd : a.single_number - b.single_number
+    if (gd !== 0) return gd
+    if ((a.single_number === 0) !== (b.single_number === 0)) return a.single_number === 0 ? 1 : -1
+    return a.single_number - b.single_number || eventNumber(a.event_key) - eventNumber(b.event_key)
   })
 }
 
@@ -143,7 +147,7 @@ function onGroupChange() {
   if (filterMember.value && !filteredMemberOptions.value.some(m => `${m.group}:${m.name}` === filterMember.value)) {
     filterMember.value = ''
   }
-  if (filterSingle.value && !filteredSingleOptions.value.some(s => `${s.group}:${s.single_number}` === filterSingle.value)) {
+  if (filterSingle.value && !filteredSingleOptions.value.some(s => eventValue(s) === filterSingle.value)) {
     filterSingle.value = ''
   }
   load()
@@ -167,9 +171,9 @@ async function fetchPage() {
       params.member = mName
     }
     if (filterSingle.value) {
-      const [sGroup, sNum] = filterSingle.value.split(':')
-      params.group         = sGroup
-      params.single_number = sNum
+      const { group: sGroup, event_key } = splitEventValue(filterSingle.value)
+      params.group     = sGroup
+      params.event_key = event_key
     }
     const res = await getSignEvents(params)
     rows.value  = res.data.data ?? []

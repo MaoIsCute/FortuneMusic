@@ -425,6 +425,17 @@ func applyDeleteFilters(q *gorm.DB, c *gin.Context) *gorm.DB {
 	return q
 }
 
+// applyFullDeleteFilters 是全握／簽名會用的版本：多一個 event_key（活動代號）篩選，
+// 專輯的 single_number 都是 0，只用單曲號篩會把同團體所有專輯一起刪掉（見 #146）。
+// records/purchases 沒有 event_key 欄位，不能共用同一份
+func applyFullDeleteFilters(q *gorm.DB, c *gin.Context) *gorm.DB {
+	q = applyDeleteFilters(q, c)
+	if ek := c.Query("event_key"); ek != "" {
+		q = q.Where("event_key = ?", ek)
+	}
+	return q
+}
+
 func parseAdminTarget(c *gin.Context) (uint, bool) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
@@ -454,7 +465,7 @@ func PreviewUserFullRecords(c *gin.Context) {
 	if !ok { return }
 	page, pageSize := 1, 50
 	fmt.Sscan(c.DefaultQuery("page", "1"), &page)
-	q := applyDeleteFilters(db.DB.Model(&models.FullRecord{}).Where("user_id = ?", targetID), c)
+	q := applyFullDeleteFilters(db.DB.Model(&models.FullRecord{}).Where("user_id = ?", targetID), c)
 	var total int64
 	q.Count(&total)
 	var records []models.FullRecord
@@ -489,7 +500,7 @@ func DeleteUserFullRecords(c *gin.Context) {
 	if !checkAdmin(c) { return }
 	targetID, ok := parseAdminTarget(c)
 	if !ok { return }
-	q := applyDeleteFilters(db.DB.Where("user_id = ?", targetID), c)
+	q := applyFullDeleteFilters(db.DB.Where("user_id = ?", targetID), c)
 	deleted := q.Delete(&models.FullRecord{}).RowsAffected
 	// 序號數快照（全握花費用）沒有日期欄位，只在「全部」或依團體／單曲刪除時一起刪；
 	// 依日期範圍刪的時候不動，不然會把範圍外的單曲花費也刪掉
@@ -500,6 +511,9 @@ func DeleteUserFullRecords(c *gin.Context) {
 		}
 		if sn := c.Query("single_number"); sn != "" {
 			sq = sq.Where("single_number = ?", sn)
+		}
+		if ek := c.Query("event_key"); ek != "" {
+			sq = sq.Where("event_key = ?", ek)
 		}
 		sq.Delete(&models.FullSerialCount{})
 	}
@@ -512,7 +526,7 @@ func PreviewUserSignEvents(c *gin.Context) {
 	if !ok { return }
 	page, pageSize := 1, 50
 	fmt.Sscan(c.DefaultQuery("page", "1"), &page)
-	q := applyDeleteFilters(db.DB.Model(&models.SignEvent{}).Where("user_id = ?", targetID), c)
+	q := applyFullDeleteFilters(db.DB.Model(&models.SignEvent{}).Where("user_id = ?", targetID), c)
 	var total int64
 	q.Count(&total)
 	var rows []models.SignEvent
@@ -524,7 +538,7 @@ func DeleteUserSignEvents(c *gin.Context) {
 	if !checkAdmin(c) { return }
 	targetID, ok := parseAdminTarget(c)
 	if !ok { return }
-	q := applyDeleteFilters(db.DB.Where("user_id = ?", targetID), c)
+	q := applyFullDeleteFilters(db.DB.Where("user_id = ?", targetID), c)
 	deleted := q.Delete(&models.SignEvent{}).RowsAffected
 	c.JSON(http.StatusOK, gin.H{"deleted": deleted})
 }
@@ -537,6 +551,9 @@ func applyPrizeDeleteFilters(q *gorm.DB, c *gin.Context) *gorm.DB {
 	}
 	if sn := c.Query("single_number"); sn != "" {
 		q = q.Where("single_number = ?", sn)
+	}
+	if ek := c.Query("event_key"); ek != "" {
+		q = q.Where("event_key = ?", ek)
 	}
 	return q
 }
@@ -588,6 +605,7 @@ func GetAdminSignEvents(c *gin.Context) {
 		Group        string  `json:"group"`
 		SingleNumber int     `json:"single_number"`
 		SingleName   string  `json:"single_name"`
+		EventKey     string  `json:"event_key"`
 		Venue        string  `json:"venue"`
 		EventDate    string  `json:"event_date"`
 		MemberName   string  `json:"member_name"`
@@ -612,6 +630,9 @@ func GetAdminSignEvents(c *gin.Context) {
 	}
 	if sn := c.Query("single_number"); sn != "" {
 		q = q.Where("sign_events.single_number = ?", sn)
+	}
+	if ek := c.Query("event_key"); ek != "" {
+		q = q.Where("sign_events.event_key = ?", ek)
 	}
 
 	var total int64
@@ -649,6 +670,7 @@ func GetAdminPrizes(c *gin.Context) {
 		UserEmail    string `json:"user_email"`
 		Group        string `json:"group"`
 		SingleNumber int    `json:"single_number"`
+		EventKey     string `json:"event_key"`
 		PrizeCode    string `json:"prize_code"`
 		MemberName   string `json:"member_name"`
 		AppliedCount int    `json:"applied_count"`

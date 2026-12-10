@@ -14,6 +14,9 @@ type Prize struct {
 	AccountKey   string `gorm:"not null;default:''" json:"-"` // 同 FullRecord.AccountKey
 	Group        string `json:"group"`
 	SingleNumber int    `json:"single_number"`
+	// EventKey 同 FullRecord.EventKey。去重鍵含這欄：prize_code 是 "p_sign_photo" 這種通用代碼，
+	// 不含活動，同一團體兩張專輯（single_number 都是 0）的同一獎品同一成員只能靠它分開
+	EventKey     string `gorm:"not null;default:''" json:"event_key"`
 	PrizeCode    string `gorm:"not null" json:"prize_code"`
 	MemberName   string `gorm:"not null" json:"member_name"`
 	AppliedCount int    `gorm:"not null" json:"applied_count"` // 張數，見 FullRecord.AppliedCount

@@ -13,6 +13,9 @@ type FullRecord struct {
 	Group        string `json:"group"`
 	SingleNumber int    `json:"single_number"`
 	SingleName   string `json:"single_name"`
+	// EventKey 是 forTUNE meets 的活動代號（單曲 "43rd"、專輯 "5thAL"），全握活動真正的身分：
+	// 專輯的 single_number 一律是 0，同一團體有第二張全握專輯時只能靠這欄區分（見 CLAUDE.md #146）
+	EventKey     string `gorm:"not null;default:''" json:"event_key"`
 	EventType    string `gorm:"not null" json:"event_type"` // 実体 / 線上
 	Venue        string `json:"venue"`                      // 東京 / 地方 (実体 only)
 	EventDate    string `gorm:"not null" json:"event_date"`

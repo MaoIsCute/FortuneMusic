@@ -28,9 +28,9 @@
           </el-option>
         </el-select>
         <el-select v-model="signFilter.singleNumber" placeholder="單曲" clearable style="width:120px" @change="signPage=1;loadSignEvents()">
-          <el-option v-for="s in filteredSingleOptions" :key="`${s.group}:${s.single_number}`"
-            :label="`${s.single_number}單`" :value="`${s.group}:${s.single_number}`">
-            <span :style="{ color: GROUP_COLORS[s.group], fontWeight: 500 }">{{ s.single_number }}單</span>
+          <el-option v-for="s in filteredSingleOptions" :key="eventValue(s)"
+            :label="shortEventLabel(s)" :value="eventValue(s)">
+            <span :style="{ color: GROUP_COLORS[s.group], fontWeight: 500 }">{{ shortEventLabel(s) }}</span>
           </el-option>
         </el-select>
       </div>
@@ -78,6 +78,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { getAdminUsers, getAdminSignEvents } from '../api/index'
+import { eventValue, splitEventValue, eventNumber, shortEventLabel } from '../utils/fullDetail'
 
 const GROUP_COLORS = { nogizaka46: '#9333ea', sakurazaka46: '#ec4899', hinatazaka46: '#0ea5e9' }
 
@@ -114,7 +115,7 @@ function formatSingle(name) {
 
 // 管理者這頁看的是所有使用者的簽名會紀錄，沒有專屬的 by-member/by-single 聚合端點，成員/單曲
 // 下拉選項直接從 GetAdminSignEvents 撈一批（page_size 用後端上限 100）湊出來，跟個人版
-// FullSignEventsView.vue 同一套做法；選項的 value 是 "group:member_name"/"group:single_number"
+// FullSignEventsView.vue 同一套做法；選項的 value 是 "group:member_name"/"group:event_key"
 // 組合字串，避免三個團體號碼/名稱重疊時跨團體撈錯資料（見 CLAUDE.md #125/#126）
 async function reloadFilterLists() {
   const res  = await getAdminSignEvents({ page: 1, page_size: 100 })
@@ -124,21 +125,25 @@ async function reloadFilterLists() {
   const singleMap    = new Map()
   list.forEach(r => {
     r.member_name.split('・').forEach(n => { n = n.trim(); if (n) nameGroupMap.set(n, r.group || '') })
-    const key = `${r.group}:${r.single_number}`
-    if (!singleMap.has(key)) singleMap.set(key, { group: r.group, single_number: r.single_number })
+    // 用活動代號區分（專輯的單曲號都是 0，見 CLAUDE.md #146）
+    const key = eventValue(r)
+    if (!singleMap.has(key)) singleMap.set(key, { group: r.group, single_number: r.single_number, event_key: r.event_key })
   })
 
   memberOptions.value = [...nameGroupMap.entries()]
     .map(([name, group]) => ({ name, group }))
     .sort((a, b) => a.name.localeCompare(b.name, 'ja'))
-  singleOptions.value = [...singleMap.values()].sort((a, b) => a.single_number - b.single_number)
+  singleOptions.value = [...singleMap.values()].sort((a, b) => {
+    if ((a.single_number === 0) !== (b.single_number === 0)) return a.single_number === 0 ? 1 : -1
+    return a.single_number - b.single_number || eventNumber(a.event_key) - eventNumber(b.event_key)
+  })
 }
 
 function onGroupChange() {
   if (signFilter.value.member && !filteredMemberOptions.value.some(m => `${m.group}:${m.name}` === signFilter.value.member)) {
     signFilter.value.member = ''
   }
-  if (signFilter.value.singleNumber && !filteredSingleOptions.value.some(s => `${s.group}:${s.single_number}` === signFilter.value.singleNumber)) {
+  if (signFilter.value.singleNumber && !filteredSingleOptions.value.some(s => eventValue(s) === signFilter.value.singleNumber)) {
     signFilter.value.singleNumber = ''
   }
   signPage.value = 1
@@ -156,9 +161,9 @@ async function loadSignEvents() {
       params.member = mName
     }
     if (signFilter.value.singleNumber) {
-      const [sGroup, sNum] = signFilter.value.singleNumber.split(':')
-      params.group         = sGroup
-      params.single_number = sNum
+      const { group: sGroup, event_key } = splitEventValue(signFilter.value.singleNumber)
+      params.group     = sGroup
+      params.event_key = event_key
     }
     const res = await getAdminSignEvents(params)
     signEvents.value = res.data.data ?? []
