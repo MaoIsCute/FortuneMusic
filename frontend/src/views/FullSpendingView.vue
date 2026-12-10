@@ -1,7 +1,7 @@
 <template>
   <div class="page">
     <h1 class="page-title">💰 全握花費</h1>
-    <p class="page-subtitle">依「實際登錄的序號數（已應募＋未應募）× 單曲單價」計算；還沒有序號資料的單曲暫以應募口數估算</p>
+    <p class="page-subtitle">依「實際登錄的序號數（已應募＋未應募）× 單曲單價」計算；還沒有序號資料的單曲暫以應募張數估算</p>
 
     <template v-if="loaded">
     <ErrorState v-if="loadFailed" />
@@ -19,11 +19,11 @@
       </el-card>
       <el-card class="stat-card">
         <div class="stat-num">{{ overall.totalApplied.toLocaleString() }}</div>
-        <div class="stat-label">總應募口數</div>
+        <div class="stat-label">總應募張數</div>
       </el-card>
       <el-card class="stat-card" v-if="overall.appliedBasisCount > 0">
         <div class="stat-num warn">{{ overall.appliedBasisCount }}</div>
-        <div class="stat-label">以口數估算的單曲</div>
+        <div class="stat-label">以張數估算的單曲</div>
       </el-card>
       <el-card class="stat-card" v-if="overall.unpricedCount > 0">
         <div class="stat-num warn">{{ overall.unpricedCount }}</div>
@@ -32,7 +32,7 @@
     </div>
 
     <div class="hint-text">
-      💡 一組序號就是一張買了的 CD，還沒拿去應募的序號一樣算進花費。標示「口數估算」的單曲還沒有序號資料，用同步工具重新做一次全握同步就會改用序號計算。<br>
+      💡 一組序號就是一張買了的 CD，還沒拿去應募的序號一樣算進花費。標示「張數估算」的單曲還沒有序號資料，用同步工具重新做一次全握同步就會改用序號計算。抽次的張數含簽名會、商品抽選（併在 1抽），細項顯示口數。<br>
       標示「未登記價格」的單曲不計入花費（避免顯示 ¥0 誤以為免費），可請管理者在後台補登該單曲的單價級距。
     </div>
 
@@ -47,7 +47,7 @@
           <template #title>
             <div class="tree-title group-title">
               <span class="tree-name" :style="{ color: GROUP_COLORS[g.group] }">{{ groupLabel(g.group) }}</span>
-              <span class="tree-meta">¥{{ g.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; 序號 {{ g.serial_count }} &nbsp;/&nbsp; {{ g.applied_count }}口</span>
+              <span class="tree-meta">¥{{ g.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; 序號 {{ g.serial_count }} &nbsp;/&nbsp; {{ g.applied_count }}張</span>
             </div>
           </template>
 
@@ -57,14 +57,19 @@
               <template #title>
                 <div class="tree-title">
                   <span class="tree-name" :style="{ color: GROUP_COLORS[g.group] }">{{ formatSingle(s.single_name) || (s.single_number ? `第${s.single_number}單` : '專輯') }}</span>
+                  <!-- 序號模式只顯示「¥花費 (單價/張) / 序號 N（已應募・未應募）」；還沒有序號資料時退回應募張數估算 -->
                   <span class="tree-meta">
-                    <span v-if="!s.has_price" class="unpriced-badge">未登記價格</span>
-                    <template v-else-if="s.cost_basis === 'serial'">¥{{ s.estimated_cost.toLocaleString() }} ({{ s.unit_price.toLocaleString() }}/張) &nbsp;/&nbsp; </template>
-                    <template v-else><span class="unpriced-badge">口數估算</span>¥{{ s.estimated_cost.toLocaleString() }} ({{ s.unit_price.toLocaleString() }}/口) &nbsp;/&nbsp; </template>
                     <template v-if="s.cost_basis === 'serial'">
-                      序號 {{ s.serial_count }}（已應募 {{ s.used_count }}・未應募 {{ s.unused_count }}） &nbsp;/&nbsp;
+                      <span v-if="!s.has_price" class="unpriced-badge">未登記價格</span>
+                      <template v-else>¥{{ s.estimated_cost.toLocaleString() }} ({{ s.unit_price.toLocaleString() }}/張) &nbsp;/&nbsp; </template>
+                      序號 {{ s.serial_count }}（已應募 {{ s.used_count }}・未應募 {{ s.unused_count }}）
                     </template>
-                    {{ s.applied_count }}口
+                    <template v-else>
+                      <span class="unpriced-badge">張數估算</span>
+                      <span v-if="!s.has_price" class="unpriced-badge">未登記價格</span>
+                      <template v-else>¥{{ s.estimated_cost.toLocaleString() }} ({{ s.unit_price.toLocaleString() }}/張) &nbsp;/&nbsp; </template>
+                      {{ s.applied_count }}張
+                    </template>
                   </span>
                 </div>
               </template>
@@ -75,23 +80,23 @@
                   <template #title>
                     <div class="tree-title round-title">
                       <span class="tree-name">{{ formatRound(r.lottery_round) }}</span>
+                      <!-- 抽次層顯示用掉的張數（1抽含簽名會、商品抽選，後端已併入） -->
                       <span class="tree-meta">
                         <template v-if="s.has_price && s.cost_basis !== 'serial'">¥{{ r.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; </template>
-                        {{ r.applied_count }}口
+                        {{ r.applied_count }}張
                       </span>
                     </div>
                   </template>
 
-                  <!-- 成員層 -->
-                  <div v-for="(m, i) in r.members" :key="`${m.member_name}:${i}`" class="member-row">
-                    <span class="member-left">
-                      <span class="member-name" :style="{ color: GROUP_COLORS[g.group], fontWeight: 500 }">{{ m.member_name }}</span>
-                      <span class="member-slot">{{ formatSlot(m) }}</span>
-                    </span>
-                    <span class="member-meta">
-                      <template v-if="s.has_price && s.cost_basis !== 'serial'">¥{{ m.estimated_cost.toLocaleString() }} &nbsp;/&nbsp; </template>
-                      {{ m.applied_count }}口
-                    </span>
+                  <!-- 成員層：只顯示口數；用 display: contents 讓每一列的 成員／日期／部／場地 各自對齊成一欄 -->
+                  <div class="member-grid">
+                    <div v-for="(m, i) in r.members" :key="`${m.kind}:${m.member_name}:${i}`" class="member-row">
+                      <span class="member-name" :style="{ color: GROUP_COLORS[g.group] }">{{ m.member_name }}</span>
+                      <span class="member-col">{{ m.kind === 'prize' ? formatPrizeName(m.prize_code) : formatDate(m.event_date) }}</span>
+                      <span class="member-col">{{ m.kind === 'full' ? m.session : '' }}<span v-if="m.kind !== 'full'" class="kind-tag">{{ KIND_LABELS[m.kind] }}</span></span>
+                      <span class="member-col">{{ formatPlace(m) }}</span>
+                      <span class="member-count">{{ entryCount(m) }}口</span>
+                    </div>
                   </div>
                 </el-collapse-item>
               </el-collapse>
@@ -144,18 +149,44 @@ function formatSingle(name) {
     .replace(/^アルバム/, '專輯')
 }
 
-// 「2026/12/19（土） 第2部 @幕張メッセ」；線上場次沒有場地，標「線上」
+// 成員層分成 成員／日期／部／場地 四欄對齊（見 .member-grid）
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土']
-function formatSlot(m) {
-  const parts = []
-  if (m.event_date) {
-    const d = new Date(m.event_date.replace(/\//g, '-') + 'T00:00:00')
-    parts.push(isNaN(d) ? m.event_date : `${m.event_date}（${WEEKDAYS[d.getDay()]}）`)
+function formatDate(date) {
+  if (!date) return ''
+  const d = new Date(date.replace(/\//g, '-') + 'T00:00:00')
+  return isNaN(d) ? date : `${date}（${WEEKDAYS[d.getDay()]}）`
+}
+// 線上場次沒有場地，標「線上」；商品抽選沒有場次
+function formatPlace(m) {
+  if (m.kind === 'prize') return ''
+  if (m.event_type === '線上') return '線上'
+  return m.venue ? `@${m.venue}` : ''
+}
+
+const KIND_LABELS = { sign: '簽名會', prize: '商品抽選' }
+
+// 商品抽選的獎品代碼 → 中文名稱，跟 FullPrizesView.vue 同一份；對不到就顯示原始代碼
+const PRIZE_NAMES = {
+  p_sign_photo:         '密藏生寫',
+  p_sign_solo_poster:   '個人簽名海報',
+  p_premium_sign_photo: '特別簽名生寫',
+}
+function formatPrizeName(code) {
+  return PRIZE_NAMES[code] || code
+}
+
+// applied_count 是張數（history2 的 count），口數 = 張數 ÷ 每口張數。每口張數優先用抓取時從活動設定檔
+// 記下的 serials_per_entry（擴充功能 3.5 起）；舊資料沒有時退回原本的固定換算：握手會 1、簽名會 3、
+// 密藏生寫／個人簽名海報 2（跟 FullPrizesView.vue、FullSignEventsView 的換算一致）
+const PRIZE_SHEETS_PER_UNIT = { p_sign_photo: 2, p_sign_solo_poster: 2 }
+function entryCount(m) {
+  let per = m.serials_per_entry
+  if (!per) {
+    if (m.kind === 'sign') per = 3
+    else if (m.kind === 'prize') per = PRIZE_SHEETS_PER_UNIT[m.prize_code] || 1
+    else per = 1
   }
-  if (m.session) parts.push(m.session)
-  if (m.event_type === '線上') parts.push('線上')
-  else if (m.venue) parts.push(`@${m.venue}`)
-  return parts.join(' ')
+  return Math.round(m.applied_count / per)
 }
 
 function formatRound(round) {
@@ -214,17 +245,33 @@ html.dark .unpriced-badge { background: #78350f; color: #fde68a; }
 
 .inner-collapse { margin: 0; }
 
-.member-row {
-  display: flex;
-  justify-content: space-between;
-  padding: 6px 16px;
+/* 成員層：五欄（成員／日期或獎品／部或類型／場地／口數），每一列 display: contents，
+   所以同一個抽次底下所有列的同一欄會對齊；欄寬取該抽次裡最寬的內容 */
+.member-grid {
+  display: grid;
+  grid-template-columns: max-content max-content max-content 1fr max-content;
+  column-gap: 16px;
   font-size: 13px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: 0 16px;
 }
-.member-row:last-child { border-bottom: none; }
-.member-name { color: #333; }
-.member-left { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.member-slot { color: #888; font-size: 12px; }
-html.dark .member-slot { color: #9aa3b5; }
-.member-meta { color: #888; }
+.member-row { display: contents; }
+.member-row > span {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  white-space: nowrap;
+}
+.member-row:last-child > span { border-bottom: none; }
+.member-name { font-weight: 500; }
+.member-col { color: #888; font-size: 12px; }
+html.dark .member-col { color: #9aa3b5; }
+.member-count { color: #888; text-align: right; }
+.kind-tag {
+  display: inline-block;
+  background: #ede9fe;
+  color: #6d28d9;
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+html.dark .kind-tag { background: #4c1d95; color: #ddd6fe; }
 </style>

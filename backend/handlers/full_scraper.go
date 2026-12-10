@@ -64,6 +64,8 @@ type PrizePayload struct {
 	PrizeCode    string `json:"prize_code"`
 	MemberName   string `json:"member_name"`
 	AppliedCount int    `json:"applied_count"`
+	// SerialsPerEntry 1 口要幾張（擴充功能 3.5 起才有，0 = 不知道），見 models.FullRecord.SerialsPerEntry
+	SerialsPerEntry int `json:"serials_per_entry"`
 }
 
 // SerialPayload 是某個全握活動登錄過的序號數量（history2 的 used / unused 清單長度），見 models.FullSerialCount。
@@ -92,6 +94,8 @@ func PushFullRecords(c *gin.Context) {
 		Pending      bool    `json:"pending"`
 		LotteryRound float64 `json:"lottery_round"`
 		SourceURL    string  `json:"source_url"`
+		// SerialsPerEntry 1 口要幾張（擴充功能 3.5 起才有，0 = 不知道），見 models.FullRecord.SerialsPerEntry
+		SerialsPerEntry int `json:"serials_per_entry"`
 	}
 	var req struct {
 		ScrapeToken string         `json:"scrape_token" binding:"required"`
@@ -197,6 +201,10 @@ func PushFullRecords(c *gin.Context) {
 				if existing.Pending != r.Pending {
 					changed["pending"] = r.Pending
 				}
+				// 只在這次有讀到每口張數時才更新：活動設定檔讀失敗會送 0，不能把已知的值洗掉
+				if r.SerialsPerEntry > 0 && existing.SerialsPerEntry != r.SerialsPerEntry {
+					changed["serials_per_entry"] = r.SerialsPerEntry
+				}
 				if correctedName := resolveSingleName(existing.Group, existing.SingleNumber, r.SingleName); existing.SingleName != correctedName {
 					changed["single_name"] = correctedName
 				}
@@ -241,6 +249,8 @@ func PushFullRecords(c *gin.Context) {
 				Pending:      r.Pending,
 				LotteryRound: r.LotteryRound,
 				ScrapedAt:    now,
+
+				SerialsPerEntry: r.SerialsPerEntry,
 			}
 			continue
 		}
@@ -258,6 +268,9 @@ func PushFullRecords(c *gin.Context) {
 			}
 			if existing.Pending != r.Pending {
 				changed["pending"] = r.Pending
+			}
+			if r.SerialsPerEntry > 0 && existing.SerialsPerEntry != r.SerialsPerEntry {
+				changed["serials_per_entry"] = r.SerialsPerEntry
 			}
 			if correctedName := resolveSingleName(existing.Group, existing.SingleNumber, r.SingleName); existing.SingleName != correctedName {
 				changed["single_name"] = correctedName
@@ -301,6 +314,8 @@ func PushFullRecords(c *gin.Context) {
 			LotteryRound: r.LotteryRound,
 			SourceURL:    r.SourceURL,
 			ScrapedAt:    now,
+
+			SerialsPerEntry: r.SerialsPerEntry,
 		}
 	}
 
@@ -413,6 +428,9 @@ func pushPrizes(userID uint, accountKey string, payload []PrizePayload, now time
 			if e.AppliedCount != p.AppliedCount {
 				changed["applied_count"] = p.AppliedCount
 			}
+			if p.SerialsPerEntry > 0 && e.SerialsPerEntry != p.SerialsPerEntry {
+				changed["serials_per_entry"] = p.SerialsPerEntry
+			}
 			if len(changed) > 0 {
 				db.DB.Model(e).Updates(changed)
 				updated++
@@ -433,6 +451,8 @@ func pushPrizes(userID uint, accountKey string, payload []PrizePayload, now time
 			MemberName:   member,
 			AppliedCount: p.AppliedCount,
 			ScrapedAt:    now,
+
+			SerialsPerEntry: p.SerialsPerEntry,
 		}
 	}
 	if len(newPrizes) > 0 {

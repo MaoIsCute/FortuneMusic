@@ -18,8 +18,12 @@ type FullRecord struct {
 	EventDate    string `gorm:"not null" json:"event_date"`
 	Session      string `gorm:"not null" json:"session"`
 	MemberName   string `gorm:"not null" json:"member_name"`
-	AppliedCount int    `gorm:"not null" json:"applied_count"`
-	WonCount     int    `gorm:"not null" json:"won_count"`
+	// AppliedCount 是用掉的序號數（張數）：history2 的 item.count 是張數不是口數，握手會 1 口 = 1 張所以以前看不出差別
+	AppliedCount int `gorm:"not null" json:"applied_count"`
+	// SerialsPerEntry 是這個獎項 1 口要幾張（活動設定檔 awards[].serialCount），口數 = AppliedCount ÷ SerialsPerEntry；
+	// 0 = 不知道（擴充功能 3.5 之前抓的），重新全握同步會補上
+	SerialsPerEntry int `gorm:"not null;default:0" json:"serials_per_entry"`
+	WonCount        int `gorm:"not null" json:"won_count"`
 	// Pending 是這場抽選還沒開獎（來源網站 resultInfo 是 null）。true 時 WonCount 只是暫時的
 	// 0，不代表真的落選，統計端點的中選率計算要排除 Pending 的記錄，不然會被當成確定落選拉低
 	// 分母；等使用者之後重新同步、resultInfo 有值了才會轉回 false 並補上真正的 WonCount。

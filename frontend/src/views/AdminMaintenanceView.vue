@@ -138,7 +138,7 @@
               </el-table-column>
               <el-table-column prop="member_name" label="成員" min-width="100" />
               <el-table-column label="口數" min-width="70" align="right">
-                <template #default="{ row }">{{ unitCount(row.prize_code, row.applied_count) }} 口</template>
+                <template #default="{ row }">{{ unitCount(row.prize_code, row.applied_count, row.serials_per_entry) }} 口</template>
               </el-table-column>
             </el-table>
 
@@ -276,8 +276,9 @@ const PRIZE_SHEETS_PER_UNIT = {
   p_sign_photo:       2,
   p_sign_solo_poster: 2,
 }
-function unitCount(code, count) {
-  const perUnit = PRIZE_SHEETS_PER_UNIT[code] || 1
+// serialsPerEntry 是抓取時記下的每口張數（3.5 起，見 CLAUDE.md #144），沒有才退回固定對照表
+function unitCount(code, count, serialsPerEntry) {
+  const perUnit = serialsPerEntry || PRIZE_SHEETS_PER_UNIT[code] || 1
   return Math.round(count / perUnit)
 }
 

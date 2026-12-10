@@ -96,8 +96,10 @@ const PRIZE_SHEETS_PER_UNIT = {
   p_sign_photo:       2,
   p_sign_solo_poster: 2,
 }
-function unitCount(code, count) {
-  const perUnit = PRIZE_SHEETS_PER_UNIT[code] || 1
+// 每口張數優先用抓取時從活動設定檔記下的 serials_per_entry（擴充功能 3.5 起，見 CLAUDE.md #144），
+// 舊資料沒有時才退回上面的固定對照表（同一種獎品在不同活動可能不同，例：5thAL 的サイン入り秘蔵生写真是 1 張 1 口）
+function unitCount(code, count, serialsPerEntry) {
+  const perUnit = serialsPerEntry || PRIZE_SHEETS_PER_UNIT[code] || 1
   return Math.round(count / perUnit)
 }
 
@@ -151,7 +153,7 @@ async function load() {
   loading.value = true
   try {
     const res = await getPrizes()
-    allRows.value = (res.data.data ?? []).map(r => ({ ...r, unit_count: unitCount(r.prize_code, r.applied_count) }))
+    allRows.value = (res.data.data ?? []).map(r => ({ ...r, unit_count: unitCount(r.prize_code, r.applied_count, r.serials_per_entry) }))
   } finally {
     loading.value = false
   }

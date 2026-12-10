@@ -94,13 +94,18 @@ func DeletePriceTier(c *gin.Context) {
 }
 
 type fullSpendingMember struct {
+	// Kind 是這一列的來源："full"（握手會）、"sign"（簽名會）、"prize"（商品抽選，PrizeCode 是獎品代碼）
+	Kind          string `json:"kind"`
+	PrizeCode     string `json:"prize_code,omitempty"`
 	MemberName    string `json:"member_name"`
 	EventDate     string `json:"event_date"`
 	Session       string `json:"session"`
 	EventType     string `json:"event_type"` // 実体 / 線上
 	Venue         string `json:"venue"`
-	AppliedCount  int    `json:"applied_count"`
-	EstimatedCost int    `json:"estimated_cost"`
+	AppliedCount  int    `json:"applied_count"` // 張數（history2 的 count），口數 = 張數 ÷ SerialsPerEntry
+	// SerialsPerEntry 1 口要幾張，0 = 不知道（擴充功能 3.5 之前抓的），前端退回固定換算表
+	SerialsPerEntry int `json:"serials_per_entry"`
+	EstimatedCost   int `json:"estimated_cost"`
 }
 type fullSpendingRound struct {
 	LotteryRound  float64              `json:"lottery_round"`
@@ -193,6 +198,9 @@ func GetFullSpendingTree(c *gin.Context) {
 			}
 			singleOrder[g] = append(singleOrder[g], num)
 		}
+		if singleMap[g][num].SingleName == "" && name != "" {
+			singleMap[g][num].SingleName = name
+		}
 		return singleMap[g][num]
 	}
 
@@ -224,13 +232,75 @@ func GetFullSpendingTree(c *gin.Context) {
 		round.AppliedCount += r.AppliedCount
 		round.EstimatedCost += cost
 		round.Members = append(round.Members, fullSpendingMember{
-			MemberName:    r.MemberName,
-			EventDate:     r.EventDate,
-			Session:       r.Session,
-			EventType:     r.EventType,
-			Venue:         r.Venue,
-			AppliedCount:  r.AppliedCount,
-			EstimatedCost: cost,
+			Kind:            "full",
+			MemberName:      r.MemberName,
+			EventDate:       r.EventDate,
+			Session:         r.Session,
+			EventType:       r.EventType,
+			Venue:           r.Venue,
+			AppliedCount:    r.AppliedCount,
+			SerialsPerEntry: r.SerialsPerEntry,
+			EstimatedCost:   cost,
+		})
+	}
+
+	// 簽名會、商品抽選也是拿 CD 序號去應募的，張數一起算進「1抽」（使用者要求：抽次那列看的是真正用掉的張數）。
+	// applied_count 本來就是張數（history2 的 count），不用再乘每口張數
+	addToFirstRound := func(g string, num int, name string, m fullSpendingMember) {
+		single := ensureSingle(g, num, name)
+		cost := 0
+		if single.HasPrice {
+			cost = m.AppliedCount * single.UnitPrice
+		}
+		m.EstimatedCost = cost
+		single.AppliedCount += m.AppliedCount
+		single.EstimatedCost += cost
+		groupMap[g].AppliedCount += m.AppliedCount
+
+		idx := -1
+		for i := range single.Rounds {
+			if single.Rounds[i].LotteryRound == 1 {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			// 1抽要排在最前面（其他抽次都是 1.5、2…）
+			single.Rounds = append([]fullSpendingRound{{LotteryRound: 1}}, single.Rounds...)
+			idx = 0
+		}
+		single.Rounds[idx].AppliedCount += m.AppliedCount
+		single.Rounds[idx].EstimatedCost += cost
+		single.Rounds[idx].Members = append(single.Rounds[idx].Members, m)
+	}
+
+	var signs []models.SignEvent
+	db.DB.Where("user_id = ?", userID).
+		Order("single_number DESC, event_date ASC, member_name ASC").
+		Find(&signs)
+	for _, s := range signs {
+		addToFirstRound(s.Group, s.SingleNumber, s.SingleName, fullSpendingMember{
+			Kind:            "sign",
+			MemberName:      s.MemberName,
+			EventDate:       s.EventDate,
+			EventType:       s.EventType,
+			Venue:           s.Venue,
+			AppliedCount:    s.AppliedCount,
+			SerialsPerEntry: s.SerialsPerEntry,
+		})
+	}
+
+	var prizes []models.Prize
+	db.DB.Where("user_id = ?", userID).
+		Order("single_number DESC, prize_code ASC, member_name ASC").
+		Find(&prizes)
+	for _, p := range prizes {
+		addToFirstRound(p.Group, p.SingleNumber, "", fullSpendingMember{
+			Kind:            "prize",
+			PrizeCode:       p.PrizeCode,
+			MemberName:      p.MemberName,
+			AppliedCount:    p.AppliedCount,
+			SerialsPerEntry: p.SerialsPerEntry,
 		})
 	}
 

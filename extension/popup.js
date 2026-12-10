@@ -888,7 +888,14 @@ function parseLotteryRound(times) {
 // target 是 buildFullTargets() 產生的抓取目標：單曲 { singleNumber: 43, singleName: '43rdシングル', eventKey: '43rd' }、
 // 專輯 { singleNumber: 0, singleName: '5thアルバム『My respect』', eventKey: '5thAL' }。
 // order_id 用 eventKey 組，單曲的格式跟改版前完全一樣（full:nogizaka46_43rd:...），既有記錄才不會被當成新的重複寫入
-function parseFullApiResults(results, target, group) {
+// serialMap 是活動設定檔的「獎項名稱 → 1 口要幾張」（見抓取迴圈）。history2 的 item.count 是用掉的序號數（張數），
+// 不是口數（實測 43單全員簽名會 count=4、設定檔 serialCount=4，網站顯示「4枚(1口)」；每張單 count 加總 = 用掉的序號數），
+// 所以 applied_count 存的一直是張數；serials_per_entry 存每口張數，前端用 張數 ÷ 每口張數 顯示口數。0 = 不知道
+function lookupSerialsPerEntry(serialMap, prizeInfo) {
+  return serialMap?.[(prizeInfo?.event || '').trim()] || 0
+}
+
+function parseFullApiResults(results, target, group, serialMap) {
   const { singleNumber: singleNum, singleName, eventKey } = target
   const recordMap = {}
 
@@ -946,6 +953,7 @@ function parseFullApiResults(results, target, group) {
         pending:       isPending,
         lottery_round: lotteryRound,
         source_url:    '',
+        serials_per_entry: lookupSerialsPerEntry(serialMap, prizeInfo),
       }
     }
   }
@@ -956,7 +964,7 @@ function parseFullApiResults(results, target, group) {
 // （如 "p_sign_photo"，不含日期），prizeInfo 沒有 date/part，result 永遠是「抽選中」，讀不到
 // 中選/落選，只有申請口數（item.count）有意義。用 prizeId 開頭是不是 "p_" 判斷（不寫死列舉
 // 已知的三種，之後網站增加新獎品也能抓到，只是前端顯示名稱對不到會 fallback 顯示原始代碼）
-function parsePrizeResults(results, group, singleNum) {
+function parsePrizeResults(results, group, singleNum, serialMap) {
   const prizeMap = {}
   for (const item of results) {
     const prizeId = item.prizeId || ''
@@ -977,6 +985,7 @@ function parsePrizeResults(results, group, singleNum) {
         prize_code:    prizeId,
         member_name:   memberName,
         applied_count: appliedCount,
+        serials_per_entry: lookupSerialsPerEntry(serialMap, prizeInfo),
       }
     }
   }
@@ -1248,7 +1257,7 @@ fullScrapeBtn.addEventListener('click', async () => {
       try {
         const execResult = await chrome.scripting.executeScript({
           target: { tabId },
-          func: async (event) => {
+          func: async (event, configPath) => {
             try {
               // 自我包含（會被 executeScript 注入執行，見 #100）：每次現讀 token，避免用到過期的值
               let token = null
@@ -1260,12 +1269,25 @@ fullScrapeBtn.addEventListener('click', async () => {
                 headers: { 'x-artist-event': event, 'Authorization': `Bearer ${token}` },
               })
               const body = await res.text()
-              return { status: res.status, body, user: localStorage.getItem('lscache-userId') }
+              // 每個獎項「1 口要幾張」（awards[].serialCount）只在活動設定檔裡，history2 沒有；
+              // 獎項 name 跟 history2 的 prizeInfo.event 完全一致（實測乃木坂 30～43+5thAL 231/231 對得上）。
+              // 讀不到不影響抓取，只是這次的每口張數記成未知（0）
+              let serialMap = null
+              try {
+                const cfg = await (await fetch(`/data/${configPath}/config.json`)).json()
+                serialMap = {}
+                for (const app of cfg?.applications || []) {
+                  for (const a of app.awards || []) {
+                    if (a.name && a.serialCount) serialMap[a.name.trim()] = Number(a.serialCount) || 0
+                  }
+                }
+              } catch {}
+              return { status: res.status, body, user: localStorage.getItem('lscache-userId'), serialMap }
             } catch (e) {
               return { status: 0, body: e.message }
             }
           },
-          args: [artistEvent],
+          args: [artistEvent, `${group}/${target.eventKey}`],
         })
         apiResult = execResult[0]?.result
       } catch (e) {
@@ -1330,8 +1352,9 @@ fullScrapeBtn.addEventListener('click', async () => {
       }
       if (isOpenEndedSingle) emptyStreak = 0
 
-      const records = results.length > 0 ? parseFullApiResults(results, target, group) : []
-      const prizes  = results.length > 0 ? parsePrizeResults(results, group, target.singleNumber) : []
+      const serialMap = apiResult.serialMap || {}
+      const records = results.length > 0 ? parseFullApiResults(results, target, group, serialMap) : []
+      const prizes  = results.length > 0 ? parsePrizeResults(results, group, target.singleNumber, serialMap) : []
       const serials = [{
         group,
         single_number: target.singleNumber,

@@ -16,7 +16,9 @@ type Prize struct {
 	SingleNumber int    `json:"single_number"`
 	PrizeCode    string `gorm:"not null" json:"prize_code"`
 	MemberName   string `gorm:"not null" json:"member_name"`
-	AppliedCount int    `gorm:"not null" json:"applied_count"`
+	AppliedCount int    `gorm:"not null" json:"applied_count"` // 張數，見 FullRecord.AppliedCount
+	// SerialsPerEntry 同 FullRecord.SerialsPerEntry（例：サイン入り秘蔵生写真 1 口 2 張）
+	SerialsPerEntry int `gorm:"not null;default:0" json:"serials_per_entry"`
 	// WonStatus 是使用者自己手動標記的中選結果（""=抽選中/未知、"won"=中選、"lost"=落選）——
 	// 來源網站對這類獎品讀不到中選結果，只能讓使用者自己記錄。重新同步（pushPrizes）只會
 	// 更新 AppliedCount，不會動這個欄位，避免使用者標記過的結果被下次同步洗掉。

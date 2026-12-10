@@ -52,7 +52,8 @@
           <template #default="{ row }">{{ row.lottery_round > 0 ? row.lottery_round + '抽' : '—' }}</template>
         </el-table-column>
         <el-table-column label="應募" min-width="70" align="right">
-          <template #default="{ row }">{{ Math.round(row.applied_count / 3) }} 口</template>
+          <!-- applied_count 是張數；每口張數優先用抓取時記下的 serials_per_entry（3.5 起，全員簽名會 4、專輯簽名會 2），舊資料退回 3 -->
+          <template #default="{ row }">{{ Math.round(row.applied_count / (row.serials_per_entry || 3)) }} 口</template>
         </el-table-column>
         <el-table-column label="結果" min-width="70" align="center">
           <template #default="{ row }">
