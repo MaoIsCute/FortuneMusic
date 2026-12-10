@@ -1314,9 +1314,14 @@ fullScrapeBtn.addEventListener('click', async () => {
 
       const results = data.results || []
       // 登錄過的序號：used = 已拿去應募、unused = 已登錄還沒應募，全握花費用 used + unused 的總數 × 單價計算。
-      // 只算類型是「応募シリアル」的（一組就是一張買了的 CD）；「１次応募者優先応募シリアル」是一次抽選落選後
-      // 網站另外給的再抽選機會，不是另外花錢買的，不能算進花費。只送筆數，不送序號本身
-      const isPaidSerial = s => toHalf(s?.type || '').trim() === '応募シリアル'
+      // 只算買 CD 拿到的序號（一組就是一張 CD）：類型以「応募シリアル」結尾、但不含「優先」。
+      // 「１次応募者優先応募シリアル」是一次抽選落選後網站另外給的再抽選機會，不是另外花錢買的，不能算進花費；
+      // 限定盤會有「初回仕様限定盤応募シリアル」這種前綴（實測乃木坂 38單 8 組全是這種），原本只認完全等於
+      // 「応募シリアル」，38單序號數變成 0、花費整張算成 0（見 CLAUDE.md #143）。只送筆數，不送序號本身
+      const isPaidSerial = s => {
+        const type = toHalf(s?.type || '').trim()
+        return type.endsWith('応募シリアル') && !type.includes('優先')
+      }
       const usedCount    = (data.used   || []).filter(isPaidSerial).length
       const unusedCount  = (data.unused || []).filter(isPaidSerial).length
       if (results.length === 0 && usedCount + unusedCount === 0) {
