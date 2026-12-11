@@ -58,6 +58,28 @@ export function buildDetailSingleOptions(rows, formatSingle) {
     })
 }
 
+// 「專輯全握（獨立統計）」區塊用：從依單曲統計的回傳挑出專輯（single_number = 0），依 團體:活動代號 加總
+// （同一張專輯可能因新舊名稱不同分成多列回來），團體依固定順序、專輯張數新的在前
+export function buildAlbumEvents(rows) {
+  const map = new Map()
+  for (const r of rows) {
+    if (r.single_number !== 0 || !r.event_key) continue
+    const key = eventValue(r)
+    const e = map.get(key) ?? { group: r.group, event_key: r.event_key, single_name: r.single_name, total_applied: 0, total_won: 0 }
+    e.total_applied += r.total_applied
+    e.total_won     += r.total_won
+    if (titleScore(r.single_name) > titleScore(e.single_name)) e.single_name = r.single_name
+    map.set(key, e)
+  }
+  return [...map.values()]
+    .map(e => ({ ...e, win_rate: e.total_applied ? Math.round(e.total_won / e.total_applied * 1000) / 10 : 0 }))
+    .sort((a, b) => {
+      const ga = GROUP_ORDER.indexOf(a.group), gb = GROUP_ORDER.indexOf(b.group)
+      if (ga !== gb) return (ga < 0 ? 99 : ga) - (gb < 0 ? 99 : gb)
+      return eventNumber(b.event_key) - eventNumber(a.event_key)
+    })
+}
+
 // 把 detail API 的 (單曲, 成員, 場地, 部, 抽次) 列彙整成表格列，cells 以 `${session}:${round}` 為鍵。
 //   - bySingle=false（有選成員）：一列一張單曲＋場地，另外算出搭檔
 //   - bySingle=true（只選單曲）：一列一個成員（多人合場維持「A・B」一列）＋場地，

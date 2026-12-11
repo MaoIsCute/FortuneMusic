@@ -105,7 +105,9 @@ export const deleteUserSignEvents   = (id, params = {}) => api.delete(`/api/admi
 export const previewUserPrizes      = (id, params = {}) => api.get(`/api/admin/users/${id}/prizes/preview`, { params })
 export const deleteUserPrizes       = (id, params = {}) => api.delete(`/api/admin/users/${id}/prizes`, { params })
 export const getFullRecords = (params = {}) => api.get('/api/full/records', { params: { page_size: 50, ...params } })
-export const getFullOverallStats = () => api.get('/api/full/stats/overall')
+// 全握總覽／依成員／依地區統計預設不含全握專輯（中選率性質不同，見 CLAUDE.md #149）；
+// params.album = 'only' 只查專輯、'all' 兩者合計
+export const getFullOverallStats = (params = {}) => api.get('/api/full/stats/overall', { params })
 export const getFullStatsByMember = (params = {}) => api.get('/api/full/stats/by-member', { params })
 export const getFullStatsBySingle = (params = {}) => api.get('/api/full/stats/by-single', { params })
 export const getFullDetailStats = (params = {}) => api.get('/api/full/stats/detail', { params })
@@ -135,7 +137,7 @@ export const getGlobalDetailStats = (params = {}) => api.get('/api/global/stats/
 export const getGlobalOrderSequenceStats = (params = {}) => api.get('/api/global/stats/order-sequence', { params })
 export const getGlobalStatsByMember = (params = {}) => api.get('/api/global/stats/by-member', { params })
 export const getGlobalStatsBySingle = (params = {}) => api.get('/api/global/stats/by-single', { params })
-export const getGlobalFullOverallStats = () => api.get('/api/global/full/stats/overall')
+export const getGlobalFullOverallStats = (params = {}) => api.get('/api/global/full/stats/overall', { params })
 export const getGlobalFullStatsByMember = (params = {}) => api.get('/api/global/full/stats/by-member', { params })
 export const getGlobalFullStatsByRegion = (params = {}) => api.get('/api/global/full/stats/by-region', { params })
 export const getGlobalFullDetailStats = (params = {}) => api.get('/api/global/full/stats/detail', { params })

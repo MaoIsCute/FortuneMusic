@@ -132,9 +132,10 @@ const isEmpty = computed(() =>
 
 async function reloadFilterLists() {
   const groupParam = filterGroup.value ? { group: filterGroup.value } : {}
+  // 這裡只是拿來組篩選下拉（場地／成員），要含專輯的資料，見 CLAUDE.md #149
   const [statsRes, memberRes, singleRes] = await Promise.all([
-    getFullOverallStats(),
-    getFullStatsByMember(groupParam),
+    getFullOverallStats({ album: 'all' }),
+    getFullStatsByMember({ ...groupParam, album: 'all' }),
     getFullStatsBySingle(groupParam),
   ])
   const memberStats = memberRes.data ?? []

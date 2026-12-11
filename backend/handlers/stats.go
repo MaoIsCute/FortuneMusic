@@ -286,7 +286,11 @@ c.JSON(http.StatusOK, gin.H{
 })
 }
 
-// GetOrderSequenceStats 計算各張應募訂單序號的中選率（依 order_id 排序）
+// GetOrderSequenceStats 計算各張應募訂單序號的中選率（依 order_id 排序）。
+// 序號依 Fortune 帳號分開排（PARTITION BY account_key），同一個使用者綁了多個帳號時，
+// 每個帳號的第 1 張單都算「第 1 張」，不會被另一個帳號的單擠到後面（見 CLAUDE.md #150）。
+// 還沒歸屬帳號的舊紀錄（account_key 空字串）暫時自成一組，下次同步時會被認領
+// （帳號只綁一個的使用者，舊紀錄也全部同一組，結果跟改版前完全一樣）
 func GetOrderSequenceStats(c *gin.Context) {
 	userID := getUserID(c)
 	member := c.Query("member")
@@ -304,7 +308,7 @@ func GetOrderSequenceStats(c *gin.Context) {
 WITH ranked AS (
   SELECT applied_count, won_count,
     ROW_NUMBER() OVER (
-      PARTITION BY event_date, session
+      PARTITION BY account_key, event_date, session
       ORDER BY order_id
     ) AS position
   FROM records

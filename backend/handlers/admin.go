@@ -1126,10 +1126,10 @@ type KnownVenue struct {
 	SingleName   string `json:"single_name"`
 	EventDate    string `json:"event_date"`
 	Venue        string `json:"venue"`
-	Source       string `json:"source"` // correction / records
+	Source       string `json:"source"` // correction / records / sign_events
 }
 
-// GetKnownVenues 列出目前已知的場地對照：venues 表登記過的，加上 full_records 裡已經有場地文字的實際資料
+// GetKnownVenues 列出目前已知的場地對照：venues 表登記過的，加上 full_records、sign_events 裡已經有場地文字的實際資料
 func GetKnownVenues(c *gin.Context) {
 	if !checkAdmin(c) {
 		return
@@ -1187,6 +1187,27 @@ func GetKnownVenues(c *gin.Context) {
 		result = append(result, KnownVenue{
 			Group: r.Group, SingleNumber: r.SingleNumber, SingleName: r.SingleName,
 			EventDate: r.EventDate, Venue: r.Venue, Source: "records",
+		})
+	}
+
+	// 簽名會（実体）的場地文字也是來源：新版簽名會資料自己就帶場地（見 #118），有些日期只有簽名會、
+	// 沒有全握握手會，不列進來的話這些日期的場地在這裡完全看不到。同一個 (團體, 單曲, 日期) 已經被
+	// 登記或全握資料涵蓋的就不重複列
+	var signRows []row
+	db.DB.Model(&models.SignEvent{}).
+		Select(`"group", single_number, MAX(single_name) as single_name, event_date, venue`).
+		Where(`event_type = '実体' AND venue IS NOT NULL AND venue != ''`).
+		Group(`"group", single_number, event_date, venue`).
+		Scan(&signRows)
+	for _, r := range signRows {
+		key := venueKey{Group: r.Group, SingleNumber: r.SingleNumber, EventDate: r.EventDate}
+		if covered[key] {
+			continue
+		}
+		covered[key] = true
+		result = append(result, KnownVenue{
+			Group: r.Group, SingleNumber: r.SingleNumber, SingleName: r.SingleName,
+			EventDate: r.EventDate, Venue: r.Venue, Source: "sign_events",
 		})
 	}
 

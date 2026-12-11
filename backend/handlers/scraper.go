@@ -201,6 +201,7 @@ func CheckOrders(c *gin.Context) {
 	var req struct {
 		ScrapeToken string   `json:"scrape_token" binding:"required"`
 		OrderIDs    []string `json:"order_ids" binding:"required"`
+		fortuneAccountInput
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "請提供 scrape_token 與 order_ids"})
@@ -217,6 +218,8 @@ func CheckOrders(c *gin.Context) {
 		Where("user_id = ? AND order_id IN ?", user.ID, req.OrderIDs).
 		Distinct("order_id").
 		Pluck("order_id", &foundIDs)
+
+	claimLegacyRecords(user.ID, req.AccountKey, foundIDs)
 
 	foundSet := make(map[string]bool, len(foundIDs))
 	for _, id := range foundIDs {

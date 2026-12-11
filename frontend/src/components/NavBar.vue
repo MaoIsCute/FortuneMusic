@@ -10,7 +10,8 @@
           <a @click="go('/records')">個握紀錄</a>
           <a @click="go('/spending')">個握花費</a>
           <a @click="go('/records/analysis')">個握分析</a>
-          <a @click="go('/online-calc')">付款模擬</a>
+          <!-- 付款模擬還沒做完，暫時只開放管理者（見 CLAUDE.md #147） -->
+          <a v-if="isAdmin" @click="go('/online-calc')">付款模擬（開發中）</a>
         </div>
       </div>
 
@@ -54,7 +55,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useThemeStore } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
 
-const APP_VERSION = '2.6'
+const APP_VERSION = '2.8'
 
 const router = useRouter()
 const route  = useRoute()

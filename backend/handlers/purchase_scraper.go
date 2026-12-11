@@ -65,10 +65,49 @@ func CheckEntries(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"new_entry_ids": newIDs})
 }
 
+// GetPurchaseEntryTotals 回傳這些訂單在資料庫裡的金額加總（只回傳已存在的訂單），
+// 給擴充功能「檢查花費金額」跟網站明細頁重新解析的金額比對用（見 CLAUDE.md #151）。
+func GetPurchaseEntryTotals(c *gin.Context) {
+	var req struct {
+		ScrapeToken string   `json:"scrape_token" binding:"required"`
+		EntryIDs    []string `json:"entry_ids" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "參數錯誤"})
+		return
+	}
+	var user models.User
+	if err := db.DB.Where("scrape_token = ?", req.ScrapeToken).First(&user).Error; err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "無效的 scrape token"})
+		return
+	}
+
+	type row struct {
+		EntryID  string
+		Subtotal int
+	}
+	var rows []row
+	if len(req.EntryIDs) > 0 {
+		db.DB.Model(&models.Purchase{}).
+			Select("entry_id, SUM(subtotal) AS subtotal").
+			Where("user_id = ? AND entry_id IN ?", user.ID, req.EntryIDs).
+			Group("entry_id").
+			Scan(&rows)
+	}
+	totals := make(map[string]int, len(rows))
+	for _, r := range rows {
+		totals[r.EntryID] = r.Subtotal
+	}
+	c.JSON(http.StatusOK, gin.H{"totals": totals})
+}
+
 func PushPurchases(c *gin.Context) {
 	var req struct {
 		ScrapeToken string          `json:"scrape_token" binding:"required"`
 		Purchases   []purchaseInput `json:"purchases" binding:"required"`
+		// Replace 為 true 時，先刪掉這批資料裡出現的訂單（entry_id）在資料庫的所有明細，再整筆寫入——
+		// 「檢查花費金額」發現某張訂單金額跟網站不一致時，用重新抓到的明細整張替換（見 CLAUDE.md #151）
+		Replace bool `json:"replace"`
 		fortuneAccountInput
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -97,6 +136,29 @@ func PushPurchases(c *gin.Context) {
 	now := time.Now()
 	titleMaps := loadTitleMap()
 
+	// 替換模式：刪除跟寫入包在同一個交易裡，寫入失敗時舊明細會還原，不會整張訂單消失
+	tx := db.DB.Begin()
+	defer tx.Rollback()
+	replaced := 0
+	if req.Replace {
+		entrySet := map[string]bool{}
+		entryIDs := []string{}
+		for _, p := range req.Purchases {
+			if p.EntryID != "" && !entrySet[p.EntryID] {
+				entrySet[p.EntryID] = true
+				entryIDs = append(entryIDs, p.EntryID)
+			}
+		}
+		if len(entryIDs) > 0 {
+			res := tx.Where("user_id = ? AND entry_id IN ?", user.ID, entryIDs).Delete(&models.Purchase{})
+			if res.Error != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "替換花費記錄失敗"})
+				return
+			}
+			replaced = int(res.RowsAffected)
+		}
+	}
+
 	// 批次查出已存在的 item_key，避免在迴圈中逐筆查詢
 	itemKeys := make([]string, 0, len(req.Purchases))
 	for _, p := range req.Purchases {
@@ -105,10 +167,16 @@ func PushPurchases(c *gin.Context) {
 	existingSet := map[string]bool{}
 	if len(itemKeys) > 0 {
 		var existing []string
-		db.DB.Model(&models.Purchase{}).Where("item_key IN ?", itemKeys).Pluck("item_key", &existing)
+		tx.Model(&models.Purchase{}).Where("item_key IN ?", itemKeys).Pluck("item_key", &existing)
 		for _, k := range existing {
 			existingSet[k] = true
 		}
+	}
+	// 替換模式下這個使用者的明細已經刪掉了，還查得到同 item_key 代表在別的 Tracker 使用者底下
+	// （item_key 是全表唯一），照常跳過的話這張訂單會整張消失，直接中止並還原
+	if req.Replace && len(existingSet) > 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "這張訂單的明細已存在於其他使用者底下，無法替換，請聯絡管理者"})
+		return
 	}
 
 	skipped := 0
@@ -167,13 +235,23 @@ func PushPurchases(c *gin.Context) {
 		for _, v := range newPurchases {
 			batch = append(batch, v)
 		}
-		if err := db.DB.Create(&batch).Error; err == nil {
+		if err := tx.Create(&batch).Error; err != nil {
+			if req.Replace {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "替換花費記錄失敗"})
+				return
+			}
+		} else {
 			newCount = len(batch)
 		}
+	}
+	if err := tx.Commit().Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "寫入花費記錄失敗"})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"new_purchases": newCount,
+		"replaced":      replaced,
 		"skipped":       skipped,
 		"message":       fmt.Sprintf("完成！新增 %d 筆，跳過 %d 筆", newCount, skipped),
 	})

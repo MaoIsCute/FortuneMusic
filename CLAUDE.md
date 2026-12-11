@@ -173,7 +173,7 @@ fortunemusic/
 | GET | `/api/purchases/stats/by-single` | JWT | 購入依單曲統計 |
 | GET | `/api/purchases/stats/by-member` | JWT | 購入依成員統計 |
 | GET | `/api/full/records` | JWT | 取得全握記錄（分頁，支援 group/member/event_type/venue/single_number/event_key/lottery_round 篩選；前端單曲下拉一律用 group + event_key，見 #146） |
-| GET | `/api/full/stats/overall` | JWT | 全握整體統計 + 依類型/場地分組 |
+| GET | `/api/full/stats/overall` | JWT | 全握整體統計 + 依類型/場地分組（預設不含全握專輯，`?album=only` 只看專輯、`?album=all` 合計，見 #149；依成員、依地區、全員版同樣規則） |
 | GET | `/api/full/stats/by-member` | JWT | 全握依成員統計 |
 | GET | `/api/full/stats/by-single` | JWT | 全握依單曲統計 |
 | GET | `/api/full/stats/detail` | JWT | 全握依 (single, venue, session, member, lottery_round) 詳細分析，供成員詳細分析表格使用（venue 列入 GROUP BY，同張單不同場地分開計）；`member` 或 `group`+`event_key`（舊參數 `single_number` 仍接受）至少要給一個（見 #134/#146） |
@@ -191,7 +191,7 @@ fortunemusic/
 | `/records` | 個握紀錄列表 | 需登入，會觸發 data store check() |
 | `/records/analysis` | 個握分析（建設中） | 需登入 |
 | `/spending` | 個握花費統計 | 需登入，會觸發 data store check() |
-| `/online-calc` | 付款模擬（券面已確定張數 + 勾選未付款中選單 → 每天每部每成員總張數） | 需登入 |
+| `/online-calc` | 付款模擬（券面已確定張數 + 勾選未付款中選單 → 每天每部每成員總張數）；尚未完成，暫時只開放管理者（#147） | 需登入 + 管理者 |
 | `/full` | 全握紀錄列表 | 需登入 |
 | `/full/spending` | 全握花費（建設中） | 需登入 |
 | `/full/analysis` | 全握分析（總覽/類型/成員/成員詳細） | 需登入 |
@@ -299,35 +299,17 @@ LoginView → GET http://localhost:8080/auth/google
 
 **order_id**：從 source_url 提取的訂單 ID，有 DB index，供 CheckOrders 批次查詢
 
-### 全握爬蟲（scrapeFullPage）
+### 全握爬蟲（parseFullApiResults）
 
-目標網站：`https://ticket.fortunemeets.app`（SPA，Vue Router hash 模式）
+目標網站：`https://ticket.fortunemeets.app`（SPA）。早期是讀 `#/history` 頁面的 DOM，現在改成在該分頁內直接呼叫 `ticket-api.fortunemeets.app/user/history2` JSON API（`x-artist-event: {group}_{活動代號}`、`Authorization: Bearer {lscache-accessToken}`，見 #131），活動代號單曲是 `43rd`（正確處理 11th/12th/13th）、專輯是 `5thAL`（見 #140/#146）。回應的 `results` 是應募結果，`used`/`unused` 是登錄過的序號（全握花費用，見 #142）
 
-URL 格式：`/nogizaka46/{N}{suffix}#/history`（suffix = st/nd/rd/th，正確處理 11th/12th/13th）
+**toHalf()** 轉換全形字元（U+FF01–U+FF5E → U+0021–U+007E），日期／活動名／部／成員解析前都會先套用（#101）
 
-```
-DOM 結構（實測）：
-  div.result.win / div.result.lose        ← 主行容器
-    div.result-body
-      span.tag.win / span.tag.lose        ← 当選 / 落選 標籤
-      div > div
-        p    2023年11月19日（日）＠場地   ← 日期行（全形字元需 toHalf 轉換）
-        p    第１部                        ← 場次（全形數字）
-        p    成員名                        ← 成員
-    div.flex-shrink-0   5枚（5口）         ← 應募口數
+**order_id**（去重鍵）：`full:{group}_{活動代號}:{prizeId}:{成員}:{抽次}`，同一個 order_id 的多筆 results（同場同成員同抽次）會合併加總；不同抽次是不同 order_id，所以一抽、二抽的當選／落選不會混在一起。簽名會的 `prizeId` 含 `_sign`／`_allsign`，後端靠這個分流到 `sign_events`（見「簽名會」章節）
 
-落選行外層多包一層 div.resultWrap，但 div.result.lose 仍可直接 querySelectorAll('div.result') 取得。
-```
+**event_type**：活動名稱（`prizeInfo.event`）含「リアル」→ `実体`；否則 → `線上`
 
-**toHalf()** 轉換全形字元（U+FF01–U+FF5E → U+0021–U+007E），用於日期/場次解析前處理。
-
-**dedup key**：`${singleNum}:${eventType}:${venue}:${eventDate}:${session}:${memberName}:${status}`
-- 包含 status（当選/落選）確保同成員同場次的不同結果不被合併
-- 同一場次有當選也有落選時（一抽/二抽）目前無法自動區分，為已知限制
-
-**event_type**：日期行含 `@` → `実体`；否則 → `線上`
-
-**venue**：取 `@` 後的原始文字 `trim()`（例：「幕張メッセ」），**沒有**簡化成「東京/地方」——之前文件寫錯，目前 `popup.js` 的 `dateStr.slice(atIdx + 1).trim()` 就是最終存進 DB 的值，可能是任意長度的場地全名，UI 顯示場地的表格欄位需要給足夠寬度（或允許換行），不能假設只有 2 個字。自 #101 起，切之前會先對整段 `dateStr` 套用 `toHalf()`，所以場地文字裡如果含全形符號/數字會被轉成半形（跟個握/花費一致），`@` 本身也是先轉成半形 `@` 再切
+**venue**：`prizeInfo.date` 裡 `@` 後的原始文字 `trim()`（例：「幕張メッセ」），**沒有**簡化成「東京/地方」，可能是任意長度的場地全名，UI 顯示場地的表格欄位要給足夠寬度。切之前會先對整段日期字串套用 `toHalf()`，所以全形 `＠` 也是先轉成半形 `@` 再切
 
 ### forTUNE meets 券面頁 / 抽選履歴 的頁面格式（實地確認過）
 
@@ -358,7 +340,7 @@ div.tgl02.js_eventSelect                   ← 每個日期一塊摺疊面板
 - `item_key` = `entry_id:member_name:event_date:session`，沒有列項序號，所以同一張訂單內若有多個 member+date+session 完全相同的 `<tr>`（例：分兩次加購同一場次同一成員，各 3 個，頁面小計 7,200円），早期版本會各自送出一筆，後端依 item_key 去重時把第二筆當成「已存在」整筆漏算
 - **修正**：`fetchSingle()` 在擷取階段先依 member_name+date+session 把同 entry 內的列項加總（quantity/subtotal 相加）成一筆再送出，邏輯與個握 `fetchOrderDetails()` 的合併方式一致；同一 entry_id 之後若被重新抓取，加總結果的 item_key 不變，仍會被既有的存在性檢查正確跳過，不會重複計算
 - **小計驗證**：解析時同步讀取頁面顯示的「小計」文字，跟加總後的 subtotal 比對；不一致代表**這次抓取本身漏抓了某些 `<tr>`**，會在 popup 操作記錄追加一筆 ⚠️ 警告（含 entry_id），不會擋住正常流程
-- **已知限制**：小計驗證只在抓取當下比對，無法回頭驗證這次修正**之前**就已經存進 DB 的舊資料（那些 entry_id 已存在於 DB，正常同步與「補抓遺漏」都不會再重新抓取它們）。要稽核舊資料需要額外做「強制重抓所有已存在 entry 並與 DB 比對」的功能，目前尚未實作
+- **已知限制**：小計驗證只在抓取當下比對，無法回頭驗證這次修正**之前**就已經存進 DB 的舊資料（那些 entry_id 已存在於 DB，正常同步與「補抓遺漏」都不會再重新抓取它們）。稽核舊資料改用擴充功能的「檢查花費金額」按鈕（見 #151），重抓所有已存在的 entry 跟 DB 比對，不一致就整張替換
 
 ### タイトル未定 問題說明
 
@@ -393,7 +375,7 @@ fortunemusic 的 list page 記錄的是**應募當時**的活動名稱，不會�
 - **全握**：無法從頁面文字自動判斷（URL 結構需要 group），改由 popup.html 的 `#fullGroup` 下拉手動選擇，預設 `nogizaka46`
 - 後端各列表/統計/刪除 API 都支援 `?group=` 篩選（SQL 用 `"group" = ?`，因為 `group` 是保留字需加雙引號）
 - 前端 FullView / RecordsView / AdminMaintenanceView（刪除資料）的 group 下拉會連動篩選成員與單曲清單
-- **已知缺口**：功能上線前已存在的舊記錄沒有 group 值（空字串），需要重新爬取才會補上，目前無後端 backfill migration
+- **舊資料**：功能上線前已存在的舊記錄原本沒有 group 值（空字串），後端沒有 backfill migration；2026/12/11 查過 `records`/`purchases`/`full_records`/`sign_events` 已經沒有任何 group 空白的紀錄（舊資料都已經重抓或刪除），這個缺口目前不存在。程式裡 group 空白的 fallback（例如成員列表歸到「—」）仍保留當防護
 
 ## 簽名會（Sign Event）
 
@@ -429,14 +411,14 @@ fortunemusic 的 list page 記錄的是**應募當時**的活動名稱，不會�
 1. **`/admin/users` 使用者管理**（AdminUsersView.vue） — 使用者列表（email、name、record_count、purchase_count、full_record_count、last_scraped）+「模擬畫面」按鈕（搭配 impersonate store + X-Impersonate-User header）
 2. **`/admin/maintenance` 資料維護**（AdminMaintenanceView.vue，內部仍用 el-collapse 分兩塊） — 刪除資料：下拉選使用者/資料類型（個握/全握/購入）/ group / 模式（全部、特定單曲、特定日期範圍）→ 先呼叫對應 `*/preview` 端點顯示實際會刪除的記錄（分頁）→ 確認後才呼叫 `DELETE`；抓取紀錄：最近 50 筆 ScrapeLog（使用者、類型、新增/跳過數、耗時、錯誤訊息）
 3. **`/admin/titles` 單曲名稱**（AdminTitlesView.vue，內部用 el-collapse 分三塊） — タイトル未定修正：問題列表（含團體欄位）+ 可編輯建議標題 + 提交（`FixSingleTitle` 同時更新 records + purchases；單曲才會寫入 `titles` 主表，專輯不會，見上方「單曲 vs 專輯」說明）；單曲名稱批次登記：貼上多行 `group,single_number,single_name` 一次送出（`BulkSetTitles`），前端排重時單曲用 group+single_number、專輯（single_number=0）改用 group+single_name，不需要先出現問題才能登記；已知單曲名稱：依 group 篩選瀏覽目前 DB 裡所有已知單曲名稱（`GetKnownTitles`，單曲依編號分組、專輯依名稱分組，合併 `titles` 主表 + records/purchases 推測並顯示來源），唯讀，不是官方完整發行紀錄
-4. **`/admin/venues` 場地管理**（AdminVenuesView.vue，內部用 el-collapse 分三塊，架構完全比照單曲名稱頁） — 缺少場地：問題列表（`GetVenueIssues`，全握実体場次**+簽名會**（見 #119）venue 空白的 (group, single_number, event_date) 組合，兩邊同一個組合會合併成一列不會重複列出）+ 可編輯場地 + 提交（`FixVenue` 同時回填全握跟簽名會既有空白紀錄，並寫入 `venues` 表供未來自動套用）；場地批次登記：貼上多行 `group,single_number,event_date,venue` 一次送出（`BulkSetVenues`，同樣兩邊都回填），前端排重用 group+single_number+event_date；已知場地：依 group 篩選瀏覽（`GetKnownVenues`，合併 `venues` 表登記 + full_records 已有場地文字的實際資料並顯示來源，**目前還沒把簽名會的場地文字併進來源推測**，見 #119），可編輯
+4. **`/admin/venues` 場地管理**（AdminVenuesView.vue，內部用 el-collapse 分三塊，架構完全比照單曲名稱頁） — 缺少場地：問題列表（`GetVenueIssues`，全握実体場次**+簽名會**（見 #119）venue 空白的 (group, single_number, event_date) 組合，兩邊同一個組合會合併成一列不會重複列出）+ 可編輯場地 + 提交（`FixVenue` 同時回填全握跟簽名會既有空白紀錄，並寫入 `venues` 表供未來自動套用）；場地批次登記：貼上多行 `group,single_number,event_date,venue` 一次送出（`BulkSetVenues`，同樣兩邊都回填），前端排重用 group+single_number+event_date；已知場地：依 group 篩選瀏覽（`GetKnownVenues`，合併 `venues` 表登記 + full_records + 簽名會（実体）已有場地文字的實際資料並顯示來源（見 #148）），可編輯
 5. **`/admin/sign-events` 簽名會紀錄**（AdminSignEventsView.vue） — 所有使用者的 SignEvent 列表（成員、單曲、日期、抽次、口數、中選/落選），分頁
 
 ## NavBar 導覽結構
 
 `NavBar.vue` 用自訂下拉（`openMenu` ref + `toggle()` + click-outside 監聽，不用 el-dropdown，理由見下方）：
 
-- **個握 ▾**：個握紀錄 (`/records`)、個握花費 (`/spending`)、個握分析 (`/records/analysis`，建設中)
+- **個握 ▾**：個握紀錄 (`/records`)、個握花費 (`/spending`)、個握分析 (`/records/analysis`)、付款模擬（開發中）(`/online-calc`，只有管理者看得到，見 #147)
 - **全握 ▾**：全握紀錄 (`/full`)、全握花費 (`/full/spending`，建設中)、全握分析 (`/full/analysis`)、簽名會紀錄 (`/full/sign-events`)
 - **管理 ▾**（僅 `is_admin` 顯示）：使用者管理 (`/admin/users`)、資料維護 (`/admin/maintenance`)、單曲名稱 (`/admin/titles`)、場地管理 (`/admin/venues`)、簽名會紀錄 (`/admin/sign-events`)
 - 其他：總覽 (`/dashboard`)、同步 (`/scrape`)
@@ -594,7 +576,7 @@ ADMIN_EMAIL=...
     - `sortMembersByGen`（純期別→五十音，不分團體）確認整個專案沒有任何地方呼叫，是死函式，順手刪除。
 95. 移除「成員詳細分析」（`DashboardView.vue`/`FullAnalysisView.vue` 的 `fDetailRows`/`detailRows`）排序條件裡多餘的 `a.partner.localeCompare(b.partner)` tie-break → 分組用的 `key` 本身就是 `` `${single_number}:${member_name}:${venue}` ``，已經包含 `member_name`，代表同一列（同單曲+同場地）本來就只會對應到固定的一組搭檔，不會有「同一格裡搭檔不同、需要再排序決定顯示順序」的情況，所以拿掉這個沒有意義的排序條件，只保留 `single_number` 主排序 + `venue` 次排序。這也代表 #94 提到「搭檔欄位沒排序」的已知缺口其實不需要修，原本就不需要排序。
 96. 「全員統計」個握總表的排行榜（`rByMember`/`rBySingle`）「成員」「單曲」欄位文字改成套用團體顏色（`GROUP_COLORS[row.group]`），跟「團體」欄位、其他頁面的成員/單曲文字上色慣例一致；「成員」欄位原本用 `prop="member_name"` 直接綁定，改成 `<template #default>` 自訂渲染才能包色，排序改用 `sort-by="member_name"` 維持可排序。
-97. 新增擴充功能版本過舊提醒 → 原本使用者裝了舊版擴充功能完全不會被通知，`popup.js` 雖然會在 popup 內顯示版本號但沒有比對基準。做法：`extension/background.js` 的 `PING` 訊息回應加上 `version: chrome.runtime.getManifest().version`；`status.json`（repo 根目錄 + `frontend/public/status.json` 開發環境鏡像，App.vue 維護模式本來就會 fetch 這個檔案）新增 `latest_extension_version` 欄位；`utils/extension.js` 新增 `getExtensionVersion()`（沿用 `detectExtension()` 同一套 PING 機制取得已安裝版本）；`ScrapeView.vue`（同步工具頁）進站時比對已安裝版本跟 `status.json` 的最新版本，落後就在頁面最上方顯示提醒橫幅＋更新連結。目前只做在同步工具頁，不是全站通用的橫幅，之後如果想擴大到其他頁面/更主動的提醒（例如每次進站都跳提醒）需要再擴充。之後每次 bump `extension/manifest.json` 版本號時，也要記得同步更新 `status.json` 的 `latest_extension_version`，否則這個提醒機制不會生效。擴充功能升級至 v1.9。
+97. 新增擴充功能版本過舊提醒 → 原本使用者裝了舊版擴充功能完全不會被通知，`popup.js` 雖然會在 popup 內顯示版本號但沒有比對基準。做法：`extension/background.js` 的 `PING` 訊息回應加上 `version: chrome.runtime.getManifest().version`；`status.json`（repo 根目錄 + `frontend/public/status.json` 開發環境鏡像，App.vue 維護模式本來就會 fetch 這個檔案）新增 `latest_extension_version` 欄位；`utils/extension.js` 新增 `getExtensionVersion()`（沿用 `detectExtension()` 同一套 PING 機制取得已安裝版本）；`ScrapeView.vue`（同步工具頁）進站時比對已安裝版本跟 `status.json` 的最新版本，落後就在頁面最上方顯示提醒橫幅＋更新連結。一開始只做在同步工具頁；之後改成擴充功能每次打 `/scrape/*` 都比對後端回傳的 `X-Latest-Extension-Version`，落後就在 popup 最上方顯示更新橫幅（`checkExtensionVersion()`），版本號來源也從 `status.json` 改成後端常數 `LatestExtensionVersion`（見 #130）。之後每次 bump `extension/manifest.json` 版本號時，也要記得同步更新 `status.json` 的 `latest_extension_version`，否則這個提醒機制不會生效。擴充功能升級至 v1.9。
 98. #97 的軟性提醒升級成硬擋 → 原因是舊版擴充功能會持續送進已知有問題的資料（例如 session「第1部」/「1部」不一致那個問題），光提醒不夠，發現問題後還是要花力氣寫 migration 補救。做法：
     - **擴充功能**：`popup.js` 原本有 9 處各自呼叫 `fetch(backendUrl + '/scrape/...')`，沒有共用封裝，新增 `backendFetch(url, options)` 統一在 header 加上 `X-Extension-Version: chrome.runtime.getManifest().version`，取代這 9 個呼叫點；另外新增 `fetchErrorMessage(json, fallback)`，後端擋下請求時會回傳 `{error: 'extension_outdated', message}`，這個情況要顯示比一般同步失敗更明確的訊息，而不是套用呼叫端原本寫死的通用錯誤文字（如「上傳紀錄時發生錯誤，請稍後再試」）。
     - **後端**：新增 `backend/middleware/extension_version.go`，`MinExtensionVersion` 常數寫死在程式碼裡（不是環境變數——因為這個值本來就要跟 `manifest.json`/`status.json` 的版本號綁在同一個 commit 一起改，寫死比較不會漏改其中一個，也比較符合現有的 commit 流程），`ExtensionVersionRequired()` middleware 檢查 `X-Extension-Version` header，版本不足（含完全沒帶這個 header，代表是這個機制上線前的舊版）就回 HTTP 426 直接擋下。掛在 `router.go` 的 `/scrape` 路由群組上（這組路由原本是各自獨立註冊，改成 `r.Group("/scrape", middleware.ExtensionVersionRequired())` 才能統一掛 middleware）。
@@ -610,7 +592,7 @@ ADMIN_EMAIL=...
     - `scrapeListPage` 遇到 403 或「アクセスが集中」時，回傳值多帶一個 `rateLimited: true` 標記，跟其他真正的錯誤（如登入表單、其他 HTTP 錯誤）區分開來
     - 新增共用函式 `waitWithRetryProgress(label, seconds, attempt, maxAttempts, reasonMsg)`，倒數等待期間持續呼叫 `updateProgress()` 更新進度提示文字（顯示「N 秒後自動重試（第 X/3 次）...」），讓使用者看得到系統正在自動重試、不是卡住；每秒檢查一次 `isStopping`，使用者按「停止」可以立刻中斷等待
     - 兩處呼叫 `scrapeListPage` 的迴圈（`scrapeBtn` 個握抽選、`verifyBtn` 驗證完整性）都改成：`listData.rateLimited` 為真且還沒超過 3 次重試時，呼叫 `waitWithRetryProgress` 等 12 秒後 `continue`（不遞增 `page`，重試同一頁）；超過重試次數才真的中止並顯示錯誤。重試計數 `rateLimitRetries` 在成功掃到一頁後歸零，避免不同頁面的重試次數互相累加
-    - **花費（`scrapeEntryListPage`）的列表頁翻頁不是這個模式**：它讀的是目前分頁的 `document`（頁面本身），翻頁靠呼叫端點擊「次へ」連結 + `waitForTabLoad`，不是自己發 `fetch()`，403 時瀏覽器分頁會直接顯示網站的錯誤頁面，`scrapeEntryListPage` 掃不到任何 `entry_detail` 連結會回傳 `hasMore:false` 靜默結束（被誤判成「沒有更多資料」而不是「被擋」），跟這次修的個握流程是不同的失敗模式，還沒有對應的重試機制，是已知缺口，之後有需要可以比照做
+    - **花費（`scrapeEntryListPage`）的列表頁翻頁不是這個模式**：它讀的是目前分頁的 `document`（頁面本身），翻頁靠呼叫端點擊「次へ」連結 + `waitForTabLoad`，不是自己發 `fetch()`，403 時瀏覽器分頁會直接顯示網站的錯誤頁面，`scrapeEntryListPage` 掃不到任何 `entry_detail` 連結會回傳 `hasMore:false` 靜默結束（被誤判成「沒有更多資料」而不是「被擋」），跟這次修的個握流程是不同的失敗模式，當時還沒有對應的重試機制，已在 #106 補上
 106. #105 提到的花費缺口補上：`scrapeEntryListPage` 拿不到 HTTP status（翻頁是點連結不是自己 fetch），改成直接檢查 `document.body.innerText` 有沒有含「アクセスが集中」，有的話回傳 `{ error, rateLimited: true }`，不再落入「entries 是空的所以判定沒有更多資料」的舊邏輯。呼叫端（`purchaseScrapeBtn`「開始抓取」、`verifyPurchaseBtn`「驗證完整性」兩處迴圈）比照個握的做法，用同一個 `waitWithRetryProgress()` 倒數 12 秒、最多重試 3 次——**但重試方式不一樣**：個握重試是重新發一次 `fetch()`，單純等待就能拿到新的回應；花費的頁面內容已經載入在分頁裡，光等待不會讓被擋的內容變新鮮，重試前要多一步 `chrome.tabs.reload(tabs[0].id)` 重新整理分頁、`waitForTabLoad()` 等載入完再重新呼叫 `scrapeEntryListPage()` 檢查。
 107. #105/#106 修的是「列表頁」層級的 403（整個掃描中止），但「明細頁」層級（`fetchOrderDetails` 逐筆抓 `apply_detail/{id}/`）的失敗處理其實一直有洞：`fetchSingleOrder` 重試一次（等 4 秒）後如果還是 403，直接 `return []`，那筆訂單的資料就這樣消失，呼叫端完全不知道有訂單失敗、不會顯示任何警告，`totalNew`/`totalSkipped` 看起來一切正常——使用者只能透過「該訂單下次同步時 `check-orders` 仍會判定是新訂單」這個副作用碰運氣抓到，不知道要重抓、更不知道要抓幾次才會齊，資料量大或流量限制持續較久時特別明顯。修正：
     - `fetchSingleOrder` 改成兩次重試（4 秒 + 8 秒），仍失敗則回傳 `{ id, records: [], failed: true }`（原本只回傳陣列，現在連同 `id`/`failed` 旗標一起回傳）；`fetchOrderDetails` 彙總時把 `failed` 的 id 收進新增的 `failedIds` 陣列，回傳值變成 `{ records, failedIds }`
@@ -666,7 +648,7 @@ ADMIN_EMAIL=...
     - `GetVenueIssues` 新增掃 `sign_events` 場地空白的 (group, single_number, event_date) 組合（簽名會沒有 `event_type` 欄位，本身一定是実体活動，不用像全握那樣篩 `event_type = '実体'`）；如果全握那邊已經列過同一個組合，直接把簽名會的筆數併進同一列的 `Count`，不會讓管理者看到同一個場次重複出現兩列
     - `FixVenue`（單筆修正）／`BulkSetVenues`（批次登記）登記場地時，除了原本回填 `full_records`，一併回填 `sign_events` 裡符合 (group, single_number, event_date) 且場地為空或跟登記值不同的紀錄——場地本來就是掛在同一個場次上，兩張表理論上該是同一個值
     - 直接查資料庫驗證過：目前 `full_records` 場地空白 0 組，`sign_events` 場地空白 6 組（乃木坂 34/35/36/38/39th 各一筆、日向坂 9th 一筆），這 6 組原本完全不會出現在問題列表，這次修完會正確列出來
-    - **已知缺口**：`GetKnownVenues`（已知場地瀏覽）目前還沒把簽名會的場地文字併進「來源推測」，只有 `venues` 表登記 + `full_records` 實際資料兩種來源，之後如果需要瀏覽簽名會場地來源可以再補
+    - `GetKnownVenues`（已知場地瀏覽）當時只有 `venues` 表登記 + `full_records` 實際資料兩種來源，簽名會的場地文字已在 #148 補進來
 120. 排查簽名會單曲名稱時發現全握（`FullRecord`）跟簽名會（`SignEvent`）共用的 `PushFullRecords`（`full_scraper.go`）**整支程式從來沒有查過 `titles` 表**——`single_name` 是擴充功能端 `parseFullApiResults()` 只用「目前掃描到第幾張單曲頁」湊出的空白模板（例："17thシングル"），跟每一筆 `item.prizeInfo.event` 裡實際寫的活動描述文字完全無關，那段文字目前只拿來判斷 `event_type`（含不含「リアル」）。個握/花費（`PushRecords`/`PushPurchases`）在 #109/#111 修過的「一律查表套用」邏輯，從來沒有套用到全握這邊，就算 `titles` 表已經登記了正確標題也不會生效。
     - 修正：`PushFullRecords` 新增 `resolveSingleName(group, singleNumber, fallback)`，比照 #109/#111 的做法（不透過任何「看起來像不像正確」的啟發式判斷，只要 `titleMaps.Singles[titleKey{Group, SingleNumber}]` 有登記就套用，沒登記過就用原本的 fallback），套用在全握跟簽名會的新建/既有列更新兩條路徑，總共四處
     - 既有列的 `single_name` 回填條件原本是 `existing.SingleName == "" && r.SingleName != ""`（只補空白），改成 `existing.SingleName != correctedName`（只要跟查表結果不一樣就更新）——原本的條件永遠不會把「17thシングル」這種非空但沒有標題的舊格式換成有標題的版本，因為它不是空字串
@@ -681,7 +663,7 @@ ADMIN_EMAIL=...
 122. 請 Claude 以使用者角度通讀前端找易用性問題，挑其中兩項動手修：
     - **深色模式大範圍是壞的**：一開始以為只有 `FullView`/`FullAnalysisView`/`FullSignEventsView`/`MemberView`/五個管理頁面沒做深色模式，但實際切換測試後發現連原本以為「有做好」的 `DashboardView`/`RecordsAnalysisView` 也是壞的——根因是**每個頁面元件各自寫死 `.page { background: #f5f7fa }`**（淺色），從來沒有對應的 `html.dark` 覆寫；`.page-title`（`App.vue` 全域定義，沒設 `color`）繼承 `body` 的深色模式字色（淺色字），疊在沒被覆寫、依然是淺色的 `.page` 背景上，變成淺字疊淺底，標題幾乎看不見。這是全站通用的問題，不是個別頁面各自漏做。
     - 修法：`App.vue` 全域加一行 `html.dark .page { background: #1a1a2e; }`，一次修掉所有頁面的標題可視性問題，不用每個頁面各自複製貼上；另外 `FullView.vue`/`FullSignEventsView.vue`/`AdminUsersView.vue`/`AdminSignEventsView.vue` 四個檔案的 `.card` 卡片背景本身也是寫死白色、沒有深色覆寫，個別補上；額外發現 `NavBar.vue` 的自訂下拉選單（`.nav-menu`，「個握 ▾」「全握 ▾」「管理 ▾」共用，不是 el-dropdown，見已修正問題較早的說明）完全沒做深色模式，選單彈出來是刺眼白底，原本不在盤點範圍內但太顯眼一併修了。用瀏覽器實際切換深色模式逐頁驗證過（Dashboard、全握紀錄、使用者管理、簽名會紀錄、導覽列下拉選單）。
-    - **「全握花費」空白頁面**：`FullSpendingView.vue` 原本只有一行「建設中」，改成跟 `EmptyState.vue` 同款卡片式版面；使用者確認後精簡成只留標題「全握花費功能尚未開放」，不需要額外說明原因。
+    - **「全握花費」空白頁面**：`FullSpendingView.vue` 原本只有一行「建設中」，改成跟 `EmptyState.vue` 同款卡片式版面；使用者確認後精簡成只留標題「全握花費功能尚未開放」，不需要額外說明原因。（之後已實作成完整的全握花費頁，見 #142～#146）
 123. 使用者問「抽選紀錄」排序為什麼看起來是亂的（例：日期 7/5、7/19、6/7、6/28 這樣跳），追查後確認是**個握**（`/records`，`RecordsView.vue`／`GetRecords`）而非全握——根因：`event_date` 在 `records`/`full_records`/`purchases`/`sign_events`/`venues` 五張表都存成**純字串**、月日不補零（例：`"2026/7/5"`），`ORDER BY event_date DESC` 是逐字元字串比較，不是真的日期先後比較——`"2026/7/5"` 因為第 8 個字元 `5` 比 `"2026/7/19"` 的第 8 個字元 `1` 大，字串排序會排在前面，造成同一個月裡個位數日跟兩位數日的順序整個錯亂。全握（`GetFullRecords`）用同一種 `event_date DESC` 排序、同一種未補零字串格式，理論上有一模一樣的問題。
     - 討論了要不要乾脆把 `event_date` 換成真正的 Postgres `DATE` 型別（比照 `titles.release_date` 已經是這樣做），但評估後放棄：換型別要動五個 model、所有用 `event_date` 精確比對的地方（場地/標題查表的 group+單曲號+日期 key）、後端回傳給前端的 JSON 序列化格式（`time.Time` 預設格式不是前端現在期待的 `"2026/7/5"` 文字），影響面太大。改採**補零字串**（"YYYY/M/D" → "YYYY/MM/DD"）：型別不變、比對方式不變、前端顯示不用改，補零後字串排序恰好等於日期先後順序（跟 ISO 8601 同樣道理），範圍篩選（`>=`/`<=`）也會一併修正，不用額外用 `TO_DATE()` 轉換。
     - `admin.go` 新增 `normalizeEventDate(s string) string`：分割成三段、驗證都是數字、用 `%04d/%02d/%02d` 重組；格式不符合預期就原樣傳回，不強行處理成 `0000/00/00` 這種壞資料。
@@ -751,7 +733,7 @@ ADMIN_EMAIL=...
     - 全握／簽名會／商品抽選去重改成只比對「這個帳號的」或「`account_key` 是空字串的舊資料」，兩者都有時以這個帳號的為準；比對到舊資料就順便認領（`account_key` 改成這個帳號），所以只有一個帳號的使用者升級後完全無感、不會重複寫入。個握／花費的單號本身就是帳號專屬的，去重邏輯不變，只是新寫入時記上 `account_key`（舊資料不回填）
     - 券面／未付款単的整份覆蓋改成只刪「這個帳號的＋還沒歸屬帳號的舊快照」；付款模擬（`GetOnlineCalcSummary`）把多個帳號的券面依 (日期, 部, 成員) 加總成一格，快照時間取最舊的。**已知限制**：多帳號時「有券面」是看整個使用者有沒有任何券面，如果某個帳號有券面、另一個帳號沒有，沒有券面那個帳號已付款的單不會被算進已確定
     - 解除綁定：`/admin/users` 新增「Fortune 帳號」欄，可對每個綁定按「解除綁定」（頁內確認，不用 confirm 對話框），已抓進來的資料留在原使用者底下不動，之後誰先同步就綁給誰。`/scrape` 同步工具頁新增「已連結的 Fortune 帳號」區塊
-    - 個握「各張應募訂單序號中選率」在多帳號時會把各帳號的應募順序混在一起計算，目前沒處理
+    - 個握「各張應募訂單序號中選率」在多帳號時會把各帳號的應募順序混在一起計算，已在 #150 修正
 142. 全握花費改成用「實際登錄的序號數」計算（同屬擴充功能 v3.3、前端 2.3）：
     - 原本是「應募口數 × 單曲單價」，但沒拿去應募的序號一樣是買了的 CD，會少算。forTUNE meets 的 `user/history2` 回應除了 `results`（應募結果）還有 `used`（已應募的序號）、`unused`（已登錄、還沒應募的序號）兩個清單，網站自己的「應募履歴」就是 `unused.concat(used)`；一組「応募シリアル」＝一張 CD，花費改成 `(used + unused 裡的応募シリアル數) × 單價`
     - 擴充功能全握抓取時每個活動多送 `serials: [{group, single_number, single_name, event_key, used_count, unused_count}]`（只送筆數，不送序號本身——序號是兌換憑證，沒必要存）；只有序號、還沒有任何應募結果的活動也會送，不算「空頁」
@@ -759,7 +741,7 @@ ADMIN_EMAIL=...
     - `GetFullSpendingTree`：單曲層 `cost_basis = "serial"` 時花費 = 序號數 × 單價，並回傳 `serial_count`/`used_count`/`unused_count`；還沒有序號資料的單曲（這版之前同步的）`cost_basis = "applied"`，退回口數估算，重新做一次全握同步就會改用序號。有序號但完全沒應募紀錄的活動也會列出。抽次／成員層沒有序號的細分資料，前端在 serial 模式只顯示口數、不顯示金額
     - 管理者「刪除全握資料」不帶日期範圍時，會一併刪掉對應（團體／單曲）的序號快照；帶日期範圍時不動（快照沒有日期欄位）
     - 成員層每一列另外顯示是哪一場：`日期（星期） 第N部 @場地`，線上場次場地位置標「線上」；同一抽次底下依 日期 → 部 → 成員 排序
-    - **尚未用真實資料驗證**：實作當下 debug Chrome 的 forTUNE meets 登入已過期，used/unused 的欄位名稱是從網站 bundle.js（`userHistoryRes.data.unused.concat(userHistoryRes.data.used)`）跟使用者貼的回應確認的
+    - used/unused 的欄位名稱是從網站 bundle.js（`userHistoryRes.data.unused.concat(userHistoryRes.data.used)`）跟使用者貼的回應確認的；實作當下沒能用真實資料測，之後 #143／#144 已用正式資料實測過（各單 1抽張數都等於序號數）
     - **只算類型是「応募シリアル」的序號**（`toHalf(type).trim() === '応募シリアル'`）：「１次応募者優先応募シリアル」是一次抽選落選後網站另外給的再抽選機會，不是另外花錢買的，算進去會重複計算花費。第一版沒有過濾，user1 用那版同步的 15 列快照已整張清空，重新全握同步就會用新算法補上
 143. 全握花費序號數漏算限定盤序號（擴充功能 v3.4，`MinExtensionVersion` 3.4 強制更新）：#142 只認類型完全等於「応募シリアル」的序號，但限定盤的序號類型是「初回仕様限定盤応募シリアル」（2026/12/10 用正式資料實測：乃木坂 38單 8 組全是這種，序號數變成 0、整張花費算成 0）。改成「類型以『応募シリアル』結尾、且不含『優先』」才算：「１次応募者優先応募シリアル」照樣排除。當下掃過三團所有活動（乃木坂 25～43+5thAL、日向坂 4～18、櫻坂 4～16+2ndAL）的 used/unused，只出現 応募シリアル（15 個活動）、１次応募者優先応募シリアル（12 個）、初回仕様限定盤応募シリアル（1 個，38單）三種。序號數是快照，舊版同步留下的錯誤快照（38單 = 0）要用 3.4 重新全握同步才會更正；資料正確性 bug，所以強制更新。同次實測確認：乃木坂 25～29 單在 forTUNE meets 沒有這個帳號的資料（25/29 回空、26～28 回 500 沒有活動），花費頁沒有這幾張是正常的；5thAL 有 16 組序號、16 口應募，專輯抓取正常
 144. 全握花費頁改版＋記錄每口張數（擴充功能 v3.5、前端 2.4，`MinExtensionVersion` 維持 3.4）：
@@ -781,4 +763,24 @@ ADMIN_EMAIL=...
     - 查詢：`/api/full/records`、`/api/sign-events`、`/api/full/stats/detail`（含全員版）、`/api/admin/sign-events`、管理者刪除／預覽（全握、簽名會、商品抽選、序號快照）都新增 `event_key` 篩選；依單曲統計與 detail 回傳多帶 `event_key`。全握花費樹（`GetFullSpendingTree`）改用 (group, event_key) 分組，專輯之間依代號開頭張數新的在前
     - 前端：單曲下拉的 value 從 `group:single_number` 改成 `group:event_key`（`utils/fullDetail.js` 的 `eventValue()`/`splitEventValue()`），套用在全握紀錄、簽名會、成員詳細分析（個人／全員）、後台簽名會；`FullView` 的單曲選項順便依代號去重（依單曲統計會依名稱拆成多列，原本同一張單可能出現兩個選項）。沒有名稱時用 `shortEventLabel()` 顯示「43單」／「5專」（商品抽選頁、後台商品抽選、刪除預覽）。後台刪除資料「指定單曲」在全握類型可以填代號（例：5thAL），個握／花費維持只能填數字
     - 成員順序：乃木坂 6 期「大越ひなの」（おおこし）移到「愛宕心響」（おたぎ）前面（#136 記下的問題）
-    - **尚未用真實資料驗證**：實作當下這台電腦沒有 backend `.env`，回填遷移沒有先對資料庫 dry-run
+    - 回填遷移實作當下那台電腦沒有 backend `.env`，沒有先 dry-run；2026/12/11 另一台電腦重啟後端後直接查資料庫驗證過：`full_records`（1135）／`sign_events`（36）／`prizes`（22）的 `event_key` 都沒有空白，單曲代號全部等於單曲號＋序數詞、全握／簽名會的代號跟 `order_id` 裡的活動代號一致，乃木坂 5thAL 16 筆專輯紀錄正確；`price_tiers` 的專輯單價（from 0）已回填成 `5thAL`，新唯一索引 `idx_price_tier_group_from_event` 已建立
+147. 付款模擬（`/online-calc`）暫時關閉入口，等功能補齊再開放（前端 2.7）：還有幾個未解決的問題——有未付款單時「お支払い方法の未登録一覧」的實際版面沒實測過（#132）、多個 Fortune 帳號時只要有一個帳號有券面就整個用券面算（#141）。NavBar「個握 ▾」的「付款模擬」改成只有管理者看得到（標「開發中」），路由加 `meta: { admin: true }`，一般使用者直接打網址會被導回 `/dashboard`。後端 API（`/api/online-calc/*`）跟擴充功能抓券面／未付款清單的流程都沒動，資料照常同步累積。**要重新開放時**：拿掉 NavBar 的 `v-if="isAdmin"` 跟「（開發中）」、路由的 `meta: { admin: true }`，並更新上方路由表與 NavBar 導覽結構
+148. 後台「已知場地」（`GetKnownVenues`）新增簽名會來源（前端 2.7）：除了 `venues` 登記、`full_records` 実体場次，也把 `sign_events` 裡 `event_type = '実体'` 且有場地文字的 (團體, 單曲, 日期) 列進來，來源標「簽名會紀錄推測」（`source = "sign_events"`）；已經被登記或全握資料涵蓋的同一組不重複列。實作當下查過資料庫，簽名會的場地日期全部都已經被登記或全握資料涵蓋，所以畫面上暫時不會多出新的列，是為之後只有簽名會、沒有握手會的日期準備的。同次清掉文件裡已經過時的描述：全握爬蟲章節改寫成目前的 history2 API 寫法（原本描述的是早期讀 DOM 的做法，「同場次當選／落選無法區分」的限制已不存在）；group 空白的舊資料查過已經是 0 筆
+149. 全握專輯獨立統計（前端 2.8）：專輯全握的中選率跟單曲全握完全不同（實測 user1 乃木坂 5thAL 16 張全中、100%），混在一起會讓總覽、類型分析、地區分析、成員統計失去參考價值
+    - 後端 `albumScope()`（`full_stats.go`）：`GetFullOverallStats`／`GetFullStatsByMember`／`GetFullStatsByRegion` 跟全員版三支預設加 `single_number > 0` 排除專輯；`?album=only` 只看專輯、`?album=all` 兩者合計。成員詳細分析（`writeFullDetailStats`）、依單曲統計不受影響（本來就是一列一個活動，專輯自己一列不會混進單曲）
+    - 前端：全握分析（`FullAnalysisView`）跟全員統計全握總表（`DashboardView`）新增「專輯全握（獨立統計）」摺疊區塊：上面是各專輯的應募／中選／中選率（`utils/fullDetail.js` 的 `buildAlbumEvents()`，從依單曲統計挑 `single_number = 0` 依活動代號加總），下面是專輯的成員統計（`album=only`，可篩團體）；總覽卡片標示「（不含專輯）」
+    - 只是拿來組下拉選單或判斷有沒有資料的地方改帶 `album: 'all'`，避免只有專輯資料的人被誤判：全握紀錄（`FullView`）的場地／成員下拉、全員統計判斷全握總表是否解鎖
+    - 已知的小落差：全握分析的場地下拉、成員詳細分析的成員下拉是從「不含專輯」的統計組出來的，只出現在專輯的場地或成員不會出現在下拉裡（目前專輯場地幕張メッセ單曲也有，成員也都有參加單曲，實際上沒有影響）
+150. 個握「各張應募訂單序號中選率」改成依 Fortune 帳號分開排序（擴充功能 v3.7，`MinExtensionVersion` 維持 3.6）：
+    - 原本的問題：`GetOrderSequenceStats` 用 `PARTITION BY event_date, session ORDER BY order_id` 排出「這是同一場第幾張單」，同一個 Tracker 使用者綁了多個 Fortune 帳號時，各帳號的單會依單號混排（例：A 帳號 1 張、B 帳號 5 張，A 那張可能變成「第 3 張」），序號跟中選率的關係就失真
+    - 舊個握紀錄的帳號歸屬：#141 之前抓的 `records.account_key` 都是空字串（2026/12/11 查過只有 user46 的紀錄有帳號）。`/scrape/check-orders` 多收 `account_key`（擴充功能「開始抓取」跟「驗證完整性」都會帶），後端 `claimLegacyRecords()`（`handlers/fortune_account.go`）把這次送來、已存在、`account_key` 還是空字串的單號標成這個帳號——個握單號是帳號專屬的，同步時列表頁出現的單號一定屬於當下登入的帳號，而個握同步每次都會掃完整份抽選履歴，所以每個帳號各自同步一次後舊紀錄就全部歸位。只認已綁定給這個使用者的帳號，不負責綁定；舊版擴充功能不帶帳號就什麼都不做
+    - 個人版改成 `PARTITION BY account_key, event_date, session`；還沒認領的舊紀錄（空字串）暫時自成一組。只有一個帳號的使用者結果跟改版前完全一樣
+    - 全員版（`GetGlobalOrderSequenceStats`）維持原本「該場次全員送出順序」的設計（見 #87），沒有動
+    - 花費的舊紀錄沒有做同樣的認領（花費沒有依帳號計算的統計，目前不需要）
+    - 擴充功能 popup 兩個「驗證完整性」按鈕下方加上說明文字：只比對單號找漏抓的訂單，不會重抓已存在的訂單
+151. 擴充功能個握花費新增「檢查花費金額」按鈕（同屬 v3.7），補上 #48 的已知限制（修正前存進去的舊訂單金額無法稽核）：
+    - 流程：掃完整份購入履歴（跟「驗證完整性」共用新抽出的 `scanAllPurchaseEntries()`）→ `POST /scrape/purchases/totals`（`GetPurchaseEntryTotals`，回傳這些訂單在資料庫的 `SUM(subtotal)`，只回已存在的）→ 逐張重新解析 `entry_detail`（`fetchEntryDetailItems`，間隔 1 秒）→ 金額跟資料庫不同就用 `POST /scrape/purchases/push` 帶 `replace: true` 整張替換
+    - `PushPurchases` 的 `replace`：同一個交易裡先刪掉這個使用者在這批資料出現的 entry_id 的所有明細，再照常寫入；寫入失敗整個還原。刪完後如果還查得到同 `item_key`（`item_key` 是全表唯一，代表同一張訂單在別的使用者底下也有一份），回 409 並還原，擴充功能把這張算成「無法自動修正」繼續下一張（2026/12/11 查過沒有任何 entry_id 同時在兩個使用者底下）
+    - 重新解析的結果跟頁面「小計」對不上（解析本身漏行）的訂單不替換，只列出來請使用者回報，避免用錯的資料蓋掉舊資料；抓不到的（流量限制）也只列出來，可以稍後再跑一次
+    - 結果寫進 popup 操作記錄（檢查幾筆／金額正確幾筆／修正幾筆，前 5 筆修正顯示前後金額）跟 `scrape_logs`（`new_count` = 修正筆數、`skip_count` = 金額正確筆數，修正明細寫在 `error` 欄，管理者在 `/admin/maintenance` 抓取紀錄查得到）
+    - 替換後的明細會套用目前 `titles` 表的名稱、記上目前的 Fortune 帳號（`account_key`）、`scraped_at` 改成當下

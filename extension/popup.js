@@ -17,6 +17,7 @@ const stopBtn           = document.getElementById('stopBtn')
 const verifyBtn             = document.getElementById('verifyBtn')
 const refetchBtn            = document.getElementById('refetchBtn')
 const verifyPurchaseBtn     = document.getElementById('verifyPurchaseBtn')
+const auditPurchaseBtn      = document.getElementById('auditPurchaseBtn')
 const refetchPurchaseBtn    = document.getElementById('refetchPurchaseBtn')
 
 let isStopping = false
@@ -129,7 +130,11 @@ async function getFortuneMusicEmail() {
   if (!email) {
     const loggedOut = !!doc.querySelector('input[type=password]')
     return {
-      error: loggedOut ? '尚未登入 fortunemusic，請先在 fortunemusic.jp 登入後再試' : '無法辨識目前登入的 fortunemusic 帳號，請稍後再試',
+      // 會員資訊頁（main.fortunemusic.jp）的登入跟抽選履歴／購入履歴（fortunemusic.jp）是分開計時的，
+      // 常見情況是履歴頁還看得到、會員資訊頁已經過期，所以訊息要講清楚是哪一頁要重新登入
+      error: loggedOut
+        ? 'fortunemusic 會員資訊頁的登入已過期（跟抽選履歴頁是分開的）。請在 fortunemusic.jp 點右上「マイページ」，重新登入後再試一次'
+        : '無法辨識目前登入的 fortunemusic 帳號，請稍後再試',
       tech:  `custShw 找不到 email（${loggedOut ? '登入頁' : '版面不符'}）`,
     }
   }
@@ -508,7 +513,8 @@ function combineWarnings(...msgs) {
   return parts.length > 0 ? parts.join('；') : null
 }
 
-function addLogEntry(type, newCount, skipCount, errorMsg, stopped = false, elapsed = null, warningMsg = null) {
+// summary：不適用「新增 N 筆 · 跳過 M」格式的操作（例：檢查花費金額）自己提供的成功訊息
+function addLogEntry(type, newCount, skipCount, errorMsg, stopped = false, elapsed = null, warningMsg = null, summary = null) {
   const empty = logList.querySelector('.log-empty')
   if (empty) empty.remove()
 
@@ -522,7 +528,8 @@ function addLogEntry(type, newCount, skipCount, errorMsg, stopped = false, elaps
   const icon = isError ? '❌' : (isStopped || isEmpty || hasWarning) ? '⚠️' : '✅'
   const timeStr = elapsed !== null ? ` · 耗時 ${formatElapsed(elapsed)}` : ''
   let body = isError   ? errorMsg
-    : isStopped ? `已停止 · 新增 ${newCount} 筆${skipCount > 0 ? ' · 跳過 ' + skipCount : ''}${timeStr}`
+    : summary   ? summary
+    : isStopped ?`已停止 · 新增 ${newCount} 筆${skipCount > 0 ? ' · 跳過 ' + skipCount : ''}${timeStr}`
     : isEmpty   ? `無新資料${timeStr}`
     : `新增 ${newCount} 筆${skipCount > 0 ? ' · 跳過 ' + skipCount : ''}${timeStr}`
   if (hasWarning) body += `<br>⚠️ ${warningMsg}`
@@ -759,7 +766,8 @@ scrapeBtn.addEventListener('click', async () => {
       const checkRes = await backendFetch(`${backendUrl}/scrape/check-orders`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ scrape_token: scrapeToken, order_ids: orders.map(o => o.id) }),
+        // 帶上帳號：後端順便把這些單號底下還沒歸屬帳號的舊紀錄標成這個帳號（見 CLAUDE.md #150）
+        body:    JSON.stringify({ scrape_token: scrapeToken, order_ids: orders.map(o => o.id), ...account }),
       })
       const checkJson = await checkRes.json()
       if (!checkRes.ok) { errorMsg = fetchErrorMessage(checkJson, '查詢訂單時發生錯誤，請稍後再試'); techError = `check-orders 失敗：HTTP ${checkRes.status}，${checkJson.error || ''}`.trim(); break }
@@ -1819,8 +1827,14 @@ verifyBtn.addEventListener('click', async () => {
   let errorMsg = ''
   let rateLimitRetries = 0
   const MAX_RATE_LIMIT_RETRIES = 3
+  let account = null
 
   try {
+    // 盡量帶上帳號讓後端順便認領舊紀錄（見 CLAUDE.md #150）；讀不到帳號不影響驗證本身
+    updateProgress('驗證完整性', 0, 0, '確認 fortunemusic 登入帳號...')
+    const acct = await prepareFortuneMusicAccount(backendUrl, scrapeToken)
+    if (!acct.error) account = acct.account
+
     while (true) {
       if (isStopping) break
       updateProgress('驗證完整性', 0, 0, `掃描第 ${page} 頁...（已找到 ${allOrders.length} 筆）`)
@@ -1855,7 +1869,7 @@ verifyBtn.addEventListener('click', async () => {
       const checkRes = await backendFetch(`${backendUrl}/scrape/check-orders`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ scrape_token: scrapeToken, order_ids: allOrders.map(o => o.id) }),
+        body:    JSON.stringify({ scrape_token: scrapeToken, order_ids: allOrders.map(o => o.id), ...account }),
       })
       const checkJson = await checkRes.json()
 
@@ -1974,6 +1988,63 @@ refetchBtn.addEventListener('click', async () => {
 })
 
 // ─── 花費記錄：驗證完整性 ────────────────────────────────────────────────────
+// 從目前的購入記錄分頁開始一路點「次へ」，收集全部購入記錄訂單（驗證完整性、檢查花費金額共用）。
+// 回傳 { entries, errorMsg, page }；使用者按停止時 entries 是到目前為止掃到的部分
+async function scanAllPurchaseEntries(tabId, label) {
+  let page = 1
+  const entries = []
+  let errorMsg = ''
+  let rateLimitRetries = 0
+  const MAX_RATE_LIMIT_RETRIES = 3
+
+  while (true) {
+    if (isStopping) break
+    updateProgress(label, 0, 0, `掃描第 ${page} 頁...（已找到 ${entries.length} 筆）`)
+
+    const listResult = await chrome.scripting.executeScript({
+      target: { tabId },
+      func:   scrapeEntryListPage,
+      args:   [],
+    })
+    const listData = listResult[0]?.result
+    if (!listData)       { errorMsg = '掃描失敗，無法取得結果'; break }
+    if (listData.error) {
+      if (listData.rateLimited && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+        rateLimitRetries++
+        await waitWithRetryProgress(label, 12, rateLimitRetries, MAX_RATE_LIMIT_RETRIES, listData.error)
+        if (isStopping) break
+        await chrome.tabs.reload(tabId)
+        await waitForTabLoad(tabId)
+        continue
+      }
+      errorMsg = listData.error
+      break
+    }
+    rateLimitRetries = 0
+    if (!listData.hasMore) break
+
+    entries.push(...listData.entries)
+
+    if (!listData.nextUrl) break
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (href) => {
+        const link = document.querySelector(`a[href="${href}"]`)
+          || Array.from(document.querySelectorAll('a[href*="/mypage/entry_list/?page="]'))
+             .find(a => a.textContent.trim() === '次へ')
+        if (link) link.click()
+      },
+      args: [listData.nextUrl],
+    })
+    await waitForTabLoad(tabId)
+    await new Promise(r => setTimeout(r, 1000))
+
+    page++
+  }
+  return { entries, errorMsg, page }
+}
+
 verifyPurchaseBtn.addEventListener('click', async () => {
   const { [BACKEND_KEY]: backendUrl, [TOKEN_KEY]: scrapeToken } =
     await chrome.storage.local.get([BACKEND_KEY, TOKEN_KEY])
@@ -1992,58 +2063,9 @@ verifyPurchaseBtn.addEventListener('click', async () => {
   showStopBtn(true)
   startTimer()
 
-  let page = 1
-  const allEntries = []
-  let errorMsg = ''
-  let rateLimitRetries = 0
-  const MAX_RATE_LIMIT_RETRIES = 3
-
   try {
-    while (true) {
-      if (isStopping) break
-      updateProgress('驗證個握花費完整性', 0, 0, `掃描第 ${page} 頁...（已找到 ${allEntries.length} 筆）`)
-
-      const listResult = await chrome.scripting.executeScript({
-        target: { tabId: tabs[0].id },
-        func:   scrapeEntryListPage,
-        args:   [],
-      })
-      const listData = listResult[0]?.result
-      if (!listData)       { errorMsg = '掃描失敗，無法取得結果'; break }
-      if (listData.error) {
-        if (listData.rateLimited && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
-          rateLimitRetries++
-          await waitWithRetryProgress('驗證個握花費完整性', 12, rateLimitRetries, MAX_RATE_LIMIT_RETRIES, listData.error)
-          if (isStopping) break
-          await chrome.tabs.reload(tabs[0].id)
-          await waitForTabLoad(tabs[0].id)
-          continue
-        }
-        errorMsg = listData.error
-        break
-      }
-      rateLimitRetries = 0
-      if (!listData.hasMore) break
-
-      allEntries.push(...listData.entries)
-
-      if (!listData.nextUrl) break
-
-      await chrome.scripting.executeScript({
-        target: { tabId: tabs[0].id },
-        func: (href) => {
-          const link = document.querySelector(`a[href="${href}"]`)
-            || Array.from(document.querySelectorAll('a[href*="/mypage/entry_list/?page="]'))
-               .find(a => a.textContent.trim() === '次へ')
-          if (link) link.click()
-        },
-        args: [listData.nextUrl],
-      })
-      await waitForTabLoad(tabs[0].id)
-      await new Promise(r => setTimeout(r, 1000))
-
-      page++
-    }
+    const { entries: allEntries, errorMsg: scanError, page } = await scanAllPurchaseEntries(tabs[0].id, '驗證個握花費完整性')
+    let errorMsg = scanError
 
     if (!errorMsg && !isStopping) {
       updateProgress('驗證個握花費完整性', 0, 0, `比對 ${allEntries.length} 筆記錄...`)
@@ -2082,6 +2104,126 @@ verifyPurchaseBtn.addEventListener('click', async () => {
     showResult('error', e.message)
   } finally {
     verifyPurchaseBtn.disabled = false
+    showStopBtn(false)
+  }
+})
+
+// ─── 花費記錄：檢查花費金額 ──────────────────────────────────────────────────
+// 舊版擴充功能（CLAUDE.md #48 修正前）同一張訂單裡同成員同日同部的多行商品只會存一行，金額少算；
+// 這些訂單已經在資料庫裡，正常同步跟「補抓遺漏」都不會再重抓。這裡把每張已存在的訂單明細頁重新解析一次，
+// 金額跟資料庫不一致就整張替換（見 CLAUDE.md #151）。
+// 重新解析的結果本身如果跟頁面「小計」對不上（解析漏行），不拿它替換，只列出來，避免用錯的資料蓋掉舊資料。
+auditPurchaseBtn.addEventListener('click', async () => {
+  const { [BACKEND_KEY]: backendUrl, [TOKEN_KEY]: scrapeToken } =
+    await chrome.storage.local.get([BACKEND_KEY, TOKEN_KEY])
+
+  const tabs = await chrome.tabs.query({ url: 'https://fortunemusic.jp/mypage/entry_list/*' })
+  if (tabs.length === 0) {
+    await getOrOpenFortuneMusicTab('/mypage/entry_list/')
+    showResult('info', '已開啟購入記錄頁面。\n確認已登入後，再點「檢查花費金額」')
+    return
+  }
+
+  const LABEL = '檢查花費金額'
+  auditPurchaseBtn.disabled = true
+  isStopping = false
+  showStopBtn(true)
+  startTimer()
+
+  let errorMsg = '', techError = ''
+  let checked = 0, okCount = 0
+  const fixed = []        // [{id, before, after}]
+  const unfixable = []    // 重新解析也跟頁面小計對不上的
+  const failedEntries = []
+
+  try {
+    const acct = await prepareFortuneMusicAccount(backendUrl, scrapeToken)
+    if (acct.error) { errorMsg = acct.error; techError = acct.tech || acct.error }
+    const account = acct.account
+
+    let entries = []
+    if (!errorMsg) {
+      const scan = await scanAllPurchaseEntries(tabs[0].id, LABEL)
+      if (scan.errorMsg) errorMsg = techError = scan.errorMsg
+      entries = scan.entries
+    }
+
+    let totals = {}
+    if (!errorMsg && !isStopping) {
+      updateProgress(LABEL, 0, 0, `查詢資料庫金額（${entries.length} 筆）...`)
+      const res = await backendFetch(`${backendUrl}/scrape/purchases/totals`, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ scrape_token: scrapeToken, entry_ids: entries.map(e => e.id) }),
+      })
+      const json = await res.json()
+      if (!res.ok) { errorMsg = fetchErrorMessage(json, '查詢花費金額時發生錯誤，請稍後再試'); techError = `purchases/totals 失敗：HTTP ${res.status}，${json.error || ''}`.trim() }
+      else totals = json.totals || {}
+    }
+
+    // 只檢查資料庫裡已經有的訂單；還沒抓過的請用「驗證完整性」→「補抓遺漏」
+    const targets = entries.filter(e => totals[e.id] !== undefined)
+    for (let i = 0; !errorMsg && i < targets.length; i++) {
+      if (isStopping) break
+      const entry = targets[i]
+      updateProgress(LABEL, i, targets.length, `${i + 1} / ${targets.length} 筆 · 已修正 ${fixed.length} 筆`)
+
+      const detailResult = await chrome.scripting.executeScript({
+        target: { tabId: tabs[0].id },
+        func:   fetchEntryDetailItems,
+        args:   [[entry]],
+      })
+      const detailData = detailResult[0]?.result
+      if (!detailData || detailData.failedIds?.includes(entry.id)) { failedEntries.push(entry); continue }
+      checked++
+      if (detailData.mismatches?.length > 0) { unfixable.push(entry.id); continue }
+
+      const purchases = detailData.purchases || []
+      const actual = purchases.reduce((s, p) => s + p.subtotal, 0)
+      if (purchases.length === 0 || actual === totals[entry.id]) { okCount++; continue }
+
+      const pushRes = await backendFetch(`${backendUrl}/scrape/purchases/push`, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ scrape_token: scrapeToken, purchases, replace: true, ...account }),
+      })
+      const pushJson = await pushRes.json()
+      // 409 = 這張訂單在別的使用者底下也有一份（後端已還原），只算這張不能修，繼續檢查下一張
+      if (pushRes.status === 409 && !pushJson.message) { unfixable.push(entry.id); continue }
+      if (!pushRes.ok) { errorMsg = fetchErrorMessage(pushJson, '修正花費記錄時發生錯誤，請稍後再試'); techError = `purchases/push replace 失敗：HTTP ${pushRes.status}，${pushJson.error || ''}`.trim(); break }
+      fixed.push({ id: entry.id, before: totals[entry.id], after: actual })
+
+      if (i + 1 < targets.length) await new Promise(r => setTimeout(r, 1000))
+    }
+
+    const elapsed = stopTimer(); hideProgress()
+    const fixedMsg = fixed.length > 0
+      ? `已修正 ${fixed.length} 筆：` + fixed.slice(0, 5).map(f => `${f.id}（${f.before.toLocaleString()}→${f.after.toLocaleString()}円）`).join('、') + (fixed.length > 5 ? ' 等' : '')
+      : null
+    const unfixableMsg = unfixable.length > 0
+      ? `${unfixable.length} 筆訂單無法自動修正（entry_id: ${unfixable.slice(0, 5).join(', ')}${unfixable.length > 5 ? ' 等' : ''}），請回報管理者`
+      : null
+    const failedMsg = failedEntries.length > 0
+      ? `${failedEntries.length} 筆訂單因網站流量限制沒能檢查，可以稍後再點一次「檢查花費金額」`
+      : null
+    const summary = `${isStopping ? '已停止 · ' : ''}檢查 ${checked} 筆 · 金額正確 ${okCount} 筆 · 修正 ${fixed.length} 筆 · 耗時 ${formatElapsed(elapsed)}`
+    addLogEntry(LABEL, fixed.length, okCount, errorMsg || null, isStopping, elapsed, combineWarnings(fixedMsg, unfixableMsg, failedMsg), summary)
+    // scrape_log 的 new_count = 修正筆數、skip_count = 金額正確筆數；修正明細寫在 error 欄讓管理者查得到
+    await pushScrapeLog(backendUrl, scrapeToken, LABEL, fixed.length, okCount,
+      techError || errorMsg || combineWarnings(fixed.length ? `修正 ${fixed.map(f => `${f.id}:${f.before}->${f.after}`).join(',')}` : null, unfixableMsg),
+      elapsed)
+    if (!errorMsg && !isStopping) {
+      showResult(fixed.length > 0 || unfixable.length > 0 || failedEntries.length > 0 ? 'warning' : 'success',
+        fixed.length === 0 && unfixable.length === 0 && failedEntries.length === 0
+          ? `${checked} 筆訂單金額全部正確 ✓`
+          : combineWarnings(fixedMsg, unfixableMsg, failedMsg))
+    }
+  } catch (e) {
+    const elapsed = stopTimer(); hideProgress()
+    addLogEntry(LABEL, fixed.length, okCount, '檢查過程發生未預期錯誤，請稍後再試', false, elapsed)
+    await pushScrapeLog(backendUrl, scrapeToken, LABEL, fixed.length, okCount, e.message)
+  } finally {
+    auditPurchaseBtn.disabled = false
     showStopBtn(false)
   }
 })

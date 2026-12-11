@@ -29,6 +29,20 @@ func venueRegionCaseSQL() string {
 		quote(kantoVenues), quote(regionalVenues))
 }
 
+// albumScope 決定統計要不要包含全握專輯（single_number = 0，例：乃木坂 5thAL）：專輯全握的中選率跟一般
+// 單曲全握完全不同，混在一起會讓總覽／類型／地區／成員統計失去參考價值，所以預設排除，另外用
+// ?album=only 單獨查（前端「專輯全握」區塊），?album=all 才是兩者合計
+func albumScope(q *gorm.DB, c *gin.Context) *gorm.DB {
+	switch c.Query("album") {
+	case "only":
+		return q.Where("single_number = 0")
+	case "all":
+		return q
+	default:
+		return q.Where("single_number > 0")
+	}
+}
+
 func GetFullOverallStats(c *gin.Context) {
 	userID := getUserID(c)
 
@@ -36,7 +50,7 @@ func GetFullOverallStats(c *gin.Context) {
 		TotalApplied int `json:"total_applied"`
 		TotalWon     int `json:"total_won"`
 	}
-	db.DB.Model(&models.FullRecord{}).
+	albumScope(db.DB.Model(&models.FullRecord{}), c).
 		Where("user_id = ? AND pending = ?", userID, false).
 		Select("COALESCE(SUM(applied_count),0) as total_applied, COALESCE(SUM(won_count),0) as total_won").
 		Scan(&overall)
@@ -49,7 +63,7 @@ func GetFullOverallStats(c *gin.Context) {
 		WinRate      float64 `json:"win_rate"`
 	}
 	var byType []TypeVenueRow
-	db.DB.Model(&models.FullRecord{}).
+	albumScope(db.DB.Model(&models.FullRecord{}), c).
 		Where("user_id = ? AND pending = ?", userID, false).
 		Select("event_type, venue, SUM(applied_count) as total_applied, SUM(won_count) as total_won, "+
 			"ROUND(SUM(won_count)::numeric / NULLIF(SUM(applied_count),0) * 100, 1) as win_rate").
@@ -66,7 +80,7 @@ func GetFullOverallStats(c *gin.Context) {
 func GetFullStatsByMember(c *gin.Context) {
 	userID := getUserID(c)
 
-	query := db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND pending = ?", userID, false)
+	query := albumScope(db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND pending = ?", userID, false), c)
 	if grp := c.Query("group"); grp != "" {
 		query = query.Where(`"group" = ?`, grp)
 	}
@@ -172,7 +186,7 @@ func GetFullStatsByRegion(c *gin.Context) {
 		WinRate      float64 `json:"win_rate"`
 	}
 
-	query := db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND event_type = '実体' AND pending = ?", userID, false)
+	query := albumScope(db.DB.Model(&models.FullRecord{}).Where("user_id = ? AND event_type = '実体' AND pending = ?", userID, false), c)
 	if grp := c.Query("group"); grp != "" {
 		query = query.Where(`"group" = ?`, grp)
 	}

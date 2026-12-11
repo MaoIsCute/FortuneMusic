@@ -205,7 +205,8 @@ func GetGlobalFullOverallStats(c *gin.Context) {
 		TotalApplied int `json:"total_applied"`
 		TotalWon     int `json:"total_won"`
 	}
-	db.DB.Model(&models.FullRecord{}).
+	// 預設排除全握專輯，見 albumScope
+	albumScope(db.DB.Model(&models.FullRecord{}), c).
 		Where("pending = ?", false).
 		Select("COALESCE(SUM(applied_count),0) as total_applied, COALESCE(SUM(won_count),0) as total_won").
 		Scan(&overall)
@@ -218,7 +219,7 @@ func GetGlobalFullOverallStats(c *gin.Context) {
 		WinRate      float64 `json:"win_rate"`
 	}
 	var byType []TypeVenueRow
-	db.DB.Model(&models.FullRecord{}).
+	albumScope(db.DB.Model(&models.FullRecord{}), c).
 		Where("pending = ?", false).
 		Select("event_type, venue, SUM(applied_count) as total_applied, SUM(won_count) as total_won, " +
 			"ROUND(SUM(won_count)::numeric / NULLIF(SUM(applied_count),0) * 100, 1) as win_rate").
@@ -235,7 +236,7 @@ func GetGlobalFullOverallStats(c *gin.Context) {
 
 // GetGlobalFullStatsByMember 跟 GetFullStatsByMember 同一套查詢，不篩 user_id
 func GetGlobalFullStatsByMember(c *gin.Context) {
-	query := db.DB.Model(&models.FullRecord{}).Where("pending = ?", false)
+	query := albumScope(db.DB.Model(&models.FullRecord{}).Where("pending = ?", false), c)
 	if grp := c.Query("group"); grp != "" {
 		query = query.Where(`"group" = ?`, grp)
 	}
@@ -276,7 +277,7 @@ func GetGlobalFullStatsByRegion(c *gin.Context) {
 		WinRate      float64 `json:"win_rate"`
 	}
 
-	query := db.DB.Model(&models.FullRecord{}).Where("event_type = '実体' AND pending = ?", false)
+	query := albumScope(db.DB.Model(&models.FullRecord{}).Where("event_type = '実体' AND pending = ?", false), c)
 	if grp := c.Query("group"); grp != "" {
 		query = query.Where(`"group" = ?`, grp)
 	}

@@ -32,13 +32,17 @@
       <button id="syncBtn"   class="btn primary">同步</button>
       <button id="scrapeBtn" class="btn success" style="display:none">開始抓取</button>
       <button id="verifyBtn"  class="btn secondary">驗證完整性</button>
+      <div class="btn-desc">掃過整份抽選履歴，檢查有沒有訂單漏抓（只比對單號，不會重抓已存在的訂單）；有缺漏時會出現「補抓遺漏」。</div>
       <button id="refetchBtn" class="btn warning"   style="display:none">補抓遺漏</button>
 
       <div class="sub-label">個握花費記錄</div>
       <button id="purchaseSyncBtn"    class="btn primary">同步</button>
       <button id="purchaseScrapeBtn"  class="btn success"    style="display:none">開始抓取</button>
       <button id="verifyPurchaseBtn"  class="btn secondary">驗證完整性</button>
+      <div class="btn-desc">掃過整份購入履歴，檢查有沒有訂單漏抓（只比對單號，不會重抓已存在的訂單）；有缺漏時會出現「補抓遺漏」。</div>
       <button id="refetchPurchaseBtn" class="btn warning"    style="display:none">補抓遺漏</button>
+      <button id="auditPurchaseBtn"   class="btn secondary">檢查花費金額</button>
+      <div class="btn-desc">重新打開每一張已抓過的購入訂單，跟網站上的金額比對；舊版擴充功能少算的訂單會自動用正確的明細替換。訂單多時要跑比較久。</div>
     </div>
 
     <div class="section-divider"></div>

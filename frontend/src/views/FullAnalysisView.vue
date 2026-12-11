@@ -1,20 +1,20 @@
 <template>
   <div class="page">
     <h1 class="page-title">📊 全握分析</h1>
-    <p class="page-subtitle">顯示你自己同步過的全握成績</p>
+    <p class="page-subtitle">顯示你自己同步過的全握成績；專輯全握的中選率跟單曲差很多，總覽、類型、地區、成員統計都不含專輯，專輯另外在「專輯全握」區塊看</p>
 
     <!-- 整體統計 -->
     <div class="stats-grid">
       <div class="stat-card">
-        <div class="stat-label">總應募數</div>
+        <div class="stat-label">總應募數（不含專輯）</div>
         <div class="stat-value">{{ overall.total_applied }}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">總中選數</div>
+        <div class="stat-label">總中選數（不含專輯）</div>
         <div class="stat-value">{{ overall.total_won }}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">整體中選率</div>
+        <div class="stat-label">整體中選率（不含專輯）</div>
         <div class="stat-value highlight">{{ overallRate }}%</div>
       </div>
     </div>
@@ -125,6 +125,56 @@
         </el-table>
       </el-collapse-item>
 
+      <!-- 專輯全握：中選率跟單曲全握完全不同，獨立統計，不混進上面的總覽／類型／地區／成員統計（見 CLAUDE.md #149） -->
+      <el-collapse-item name="album">
+        <template #title><span class="collapse-title">專輯全握（獨立統計）</span></template>
+        <div v-if="albumEvents.length === 0" class="empty">沒有專輯全握的資料</div>
+        <template v-else>
+          <el-table :data="albumEvents" stripe table-layout="auto">
+            <el-table-column label="專輯" min-width="160">
+              <template #default="{ row }">
+                <span :style="{ color: GROUP_COLORS[row.group], fontWeight: 500 }">{{ formatSingle(row.single_name) || row.event_key }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="total_applied" label="應募" min-width="70" />
+            <el-table-column prop="total_won" label="中選" min-width="70" />
+            <el-table-column label="中選率" min-width="80">
+              <template #default="{ row }">
+                <span :class="rateClass(row.win_rate)">{{ row.win_rate }}%</span>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <div class="filters" style="margin-top:16px">
+            <el-select v-model="albumFilterGroup" placeholder="團體" clearable style="width:120px" @change="loadAlbumMemberStats">
+              <el-option label="乃木坂46" value="nogizaka46">
+                <span :style="{ color: GROUP_COLORS.nogizaka46, fontWeight: 500 }">乃木坂46</span>
+              </el-option>
+              <el-option label="櫻坂46" value="sakurazaka46">
+                <span :style="{ color: GROUP_COLORS.sakurazaka46, fontWeight: 500 }">櫻坂46</span>
+              </el-option>
+              <el-option label="日向坂46" value="hinatazaka46">
+                <span :style="{ color: GROUP_COLORS.hinatazaka46, fontWeight: 500 }">日向坂46</span>
+              </el-option>
+            </el-select>
+          </div>
+          <el-table :data="albumMemberStats" stripe max-height="400">
+            <el-table-column label="成員" sortable sort-by="member_name">
+              <template #default="{ row }">
+                <span :style="{ color: GROUP_COLORS[row.group], fontWeight: 500 }">{{ row.member_name }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="total_applied" label="應募" width="80" sortable />
+            <el-table-column prop="total_won" label="中選" width="80" sortable />
+            <el-table-column prop="win_rate_num" label="中選率" width="90" sortable>
+              <template #default="{ row }">
+                <span :class="rateClass(row.win_rate)">{{ row.win_rate }}%</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
+      </el-collapse-item>
+
       <!-- 成員詳細分析 -->
       <el-collapse-item name="detail">
         <template #title><span class="collapse-title">成員詳細分析</span></template>
@@ -232,7 +282,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { getFullOverallStats, getFullStatsByMember, getFullDetailStats, getFullStatsBySingle, getFullStatsByRegion } from '../api/index'
 import { sortMembersByGroupAndGen, getMemberInfo, memberOrderIndex } from '../utils/members'
-import { buildDetailSingleOptions, buildDetailRows, splitEventValue } from '../utils/fullDetail'
+import { buildDetailSingleOptions, buildDetailRows, splitEventValue, buildAlbumEvents } from '../utils/fullDetail'
 
 const GROUP_COLORS  = { nogizaka46: '#9333ea', sakurazaka46: '#ec4899', hinatazaka46: '#0ea5e9' }
 const REGION_COLORS = { '関東': '#2563eb', '地方': '#f97316', 'その他': '#9ca3af' }
@@ -256,7 +306,12 @@ const memberFilterVenue  = ref('')
 const memberRowModes     = ref(['single', 'multi'])
 const regionFilterGroup  = ref('')
 
-const openSections = ref(['type', 'region', 'member'])
+const openSections = ref(['type', 'region', 'member', 'album'])
+
+// 專輯全握（獨立統計）
+const albumEvents      = ref([])
+const albumMemberStats = ref([])
+const albumFilterGroup = ref('')
 
 const detailFilterGroup = ref('')
 const detailMember   = ref('')
@@ -343,6 +398,13 @@ async function loadRegionStats() {
   regionStats.value = (res.data ?? []).map(r => ({ ...r, win_rate_num: parseFloat(r.win_rate) }))
 }
 
+async function loadAlbumMemberStats() {
+  const params = { album: 'only' }
+  if (albumFilterGroup.value) params.group = albumFilterGroup.value
+  const res = await getFullStatsByMember(params)
+  albumMemberStats.value = (res.data ?? []).map(r => ({ ...r, win_rate_num: parseFloat(r.win_rate) }))
+}
+
 function onDetailTypeChange() {
   if (detailType.value === '線上') { detailRegion.value = ''; detailVenue.value = '' }
   loadDetail()
@@ -407,6 +469,8 @@ onMounted(async () => {
   memberList.value = sortMembersByGroupAndGen([...nameGroupMap.entries()].map(([name, group]) => ({ name, group })))
   const singlesRes = await getFullStatsBySingle()
   singleList.value = buildDetailSingleOptions(singlesRes.data ?? [], formatSingle)
+  albumEvents.value = buildAlbumEvents(singlesRes.data ?? [])
+  if (albumEvents.value.length) await loadAlbumMemberStats()
 })
 
 function rateClass(rate) {

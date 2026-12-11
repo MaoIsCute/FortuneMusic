@@ -223,7 +223,7 @@ const filteredKnownVenues = computed(() =>
   knownGroupFilter.value ? knownVenues.value.filter(v => v.group === knownGroupFilter.value) : knownVenues.value
 )
 
-const SOURCE_LABELS = { correction: '已登記修正', records: '全握紀錄推測' }
+const SOURCE_LABELS = { correction: '已登記修正', records: '全握紀錄推測', sign_events: '簽名會紀錄推測' }
 function sourceLabel(s) {
   return SOURCE_LABELS[s] || s || '—'
 }

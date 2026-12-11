@@ -336,15 +336,15 @@
               <div class="stat-value">{{ fContributorCount }}</div>
             </div>
             <div class="stat-card">
-              <div class="stat-label">總應募數</div>
+              <div class="stat-label">總應募數（不含專輯）</div>
               <div class="stat-value">{{ fOverall.total_applied }}</div>
             </div>
             <div class="stat-card">
-              <div class="stat-label">總中選數</div>
+              <div class="stat-label">總中選數（不含專輯）</div>
               <div class="stat-value">{{ fOverall.total_won }}</div>
             </div>
             <div class="stat-card">
-              <div class="stat-label">總中選率</div>
+              <div class="stat-label">總中選率（不含專輯）</div>
               <div class="stat-value highlight">{{ fOverallRate }}%</div>
             </div>
           </div>
@@ -453,6 +453,56 @@
                   </template>
                 </el-table-column>
               </el-table>
+            </el-collapse-item>
+
+            <!-- 專輯全握：中選率跟單曲全握完全不同，獨立統計，不混進上面的總覽／類型／地區／成員統計（見 CLAUDE.md #149） -->
+            <el-collapse-item name="album">
+              <template #title><span class="collapse-title">專輯全握（獨立統計）</span></template>
+              <div v-if="fAlbumEvents.length === 0" class="empty">沒有專輯全握的資料</div>
+              <template v-else>
+                <el-table :data="fAlbumEvents" stripe table-layout="auto">
+                  <el-table-column label="專輯" min-width="160">
+                    <template #default="{ row }">
+                      <span :style="{ color: GROUP_COLORS[row.group], fontWeight: 500 }">{{ formatSingle(row.single_name) || row.event_key }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="total_applied" label="應募" min-width="70" />
+                  <el-table-column prop="total_won" label="中選" min-width="70" />
+                  <el-table-column label="中選率" min-width="80">
+                    <template #default="{ row }">
+                      <span :class="rateClass(row.win_rate)">{{ row.win_rate }}%</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+
+                <div class="filters" style="margin-top:16px">
+                  <el-select v-model="fAlbumFilterGroup" placeholder="團體" clearable style="width:120px" @change="fLoadAlbumMemberStats">
+                    <el-option label="乃木坂46" value="nogizaka46">
+                      <span :style="{ color: GROUP_COLORS.nogizaka46, fontWeight: 500 }">乃木坂46</span>
+                    </el-option>
+                    <el-option label="櫻坂46" value="sakurazaka46">
+                      <span :style="{ color: GROUP_COLORS.sakurazaka46, fontWeight: 500 }">櫻坂46</span>
+                    </el-option>
+                    <el-option label="日向坂46" value="hinatazaka46">
+                      <span :style="{ color: GROUP_COLORS.hinatazaka46, fontWeight: 500 }">日向坂46</span>
+                    </el-option>
+                  </el-select>
+                </div>
+                <el-table :data="fAlbumMemberStats" stripe max-height="400">
+                  <el-table-column label="成員" sortable sort-by="member_name">
+                    <template #default="{ row }">
+                      <span :style="{ color: GROUP_COLORS[row.group], fontWeight: 500 }">{{ row.member_name }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="total_applied" label="應募" width="80" sortable />
+                  <el-table-column prop="total_won" label="中選" width="80" sortable />
+                  <el-table-column prop="win_rate_num" label="中選率" width="90" sortable>
+                    <template #default="{ row }">
+                      <span :class="rateClass(row.win_rate)">{{ row.win_rate }}%</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </template>
             </el-collapse-item>
 
             <!-- 成員詳細分析 -->
@@ -570,7 +620,7 @@ import { useDataStore } from '../stores/data'
 import { useThemeStore } from '../stores/theme'
 import LockedState from '../components/LockedState.vue'
 import { getMemberInfo, sortMembersByGroupAndGen, memberOrderIndex } from '../utils/members'
-import { buildDetailSingleOptions, buildDetailRows, splitEventValue } from '../utils/fullDetail'
+import { buildDetailSingleOptions, buildDetailRows, splitEventValue, buildAlbumEvents } from '../utils/fullDetail'
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
 import { LineChart, BarChart } from 'echarts/charts'
@@ -637,7 +687,8 @@ function dismissQuickStart() {
 onMounted(async () => {
   recordsUnlocked.value = dataStore.hasData === true
   try {
-    const fr = await getFullOverallStats()
+    // 解鎖條件是「有任何全握資料」，只有專輯資料的人也算，所以要含專輯
+    const fr = await getFullOverallStats({ album: 'all' })
     fullUnlocked.value = (fr.data?.overall?.total_applied ?? 0) > 0
   } catch {
     fullUnlocked.value = false
@@ -1153,7 +1204,19 @@ const fMemberFilterVenue  = ref('')
 const fMemberRowModes     = ref(['single', 'multi'])
 const fRegionFilterGroup  = ref('')
 
-const fOpenSections = ref(['type', 'region', 'member'])
+const fOpenSections = ref(['type', 'region', 'member', 'album'])
+
+// 專輯全握（獨立統計）
+const fAlbumEvents      = ref([])
+const fAlbumMemberStats = ref([])
+const fAlbumFilterGroup = ref('')
+
+async function fLoadAlbumMemberStats() {
+  const params = { album: 'only' }
+  if (fAlbumFilterGroup.value) params.group = fAlbumFilterGroup.value
+  const res = await getGlobalFullStatsByMember(params)
+  fAlbumMemberStats.value = (res.data ?? []).map(r => ({ ...r, win_rate_num: parseFloat(r.win_rate) }))
+}
 
 const fDetailFilterGroup = ref('')
 const fDetailMember      = ref('')
@@ -1216,8 +1279,10 @@ async function fLoadStats() {
     getGlobalFullStatsBySingle(),
     fLoadRegionStats(),
     fLoadMemberStats(),
+    fLoadAlbumMemberStats(),
   ])
   fSingleList.value = buildDetailSingleOptions(singlesRes.data ?? [], formatSingle)
+  fAlbumEvents.value = buildAlbumEvents(singlesRes.data ?? [])
   fOverall.value = statsRes.data.overall ?? { total_applied: 0, total_won: 0 }
   fByType.value  = (statsRes.data.by_type ?? []).map(r => ({ ...r, win_rate_num: parseFloat(r.win_rate) }))
   fContributorCount.value = statsRes.data.contributor_count ?? 0

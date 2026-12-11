@@ -13,7 +13,8 @@ const routes = [
   { path: '/full/sign-events', name: 'FullSignEvents', component: () => import('../views/FullSignEventsView.vue') },
   { path: '/full/prizes', name: 'FullPrizes', component: () => import('../views/FullPrizesView.vue') },
   { path: '/spending', name: 'Spending', component: () => import('../views/SpendingView.vue') },
-  { path: '/online-calc', name: 'OnlineCalc', component: () => import('../views/OnlineCalcView.vue') },
+  // 付款模擬還沒做完，暫時只開放管理者：一般使用者直接打網址會被導回首頁（見 CLAUDE.md #147）
+  { path: '/online-calc', name: 'OnlineCalc', component: () => import('../views/OnlineCalcView.vue'), meta: { admin: true } },
   { path: '/scrape', name: 'Scrape', component: () => import('../views/ScrapeView.vue') },
   { path: '/admin', redirect: '/admin/users' },
   { path: '/admin/users', name: 'AdminUsers', component: () => import('../views/AdminUsersView.vue'), meta: { admin: true } },
