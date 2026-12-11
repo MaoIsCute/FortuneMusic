@@ -125,6 +125,7 @@ export const getPurchaseOverallStats = () => api.get('/api/purchases/stats/overa
 export const getPurchaseStatsBySingle = () => api.get('/api/purchases/stats/by-single')
 export const getPurchaseStatsByMember = () => api.get('/api/purchases/stats/by-member')
 export const getAdminScrapeLogs = () => api.get('/api/admin/scrape-logs')
+export const getAdminPurchaseAudits = () => api.get('/api/admin/purchase-audits')
 export const getAdminSignEvents = (params = {}) => api.get('/api/admin/sign-events', { params })
 export const getAdminPrizes = (params = {}) => api.get('/api/admin/prizes', { params })
 export const getSignEvents = (params = {}) => api.get('/api/sign-events', { params })

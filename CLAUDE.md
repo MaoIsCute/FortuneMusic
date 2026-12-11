@@ -784,3 +784,8 @@ ADMIN_EMAIL=...
     - 重新解析的結果跟頁面「小計」對不上（解析本身漏行）的訂單不替換，只列出來請使用者回報，避免用錯的資料蓋掉舊資料；抓不到的（流量限制）也只列出來，可以稍後再跑一次
     - 結果寫進 popup 操作記錄（檢查幾筆／金額正確幾筆／修正幾筆，前 5 筆修正顯示前後金額）跟 `scrape_logs`（`new_count` = 修正筆數、`skip_count` = 金額正確筆數，修正明細寫在 `error` 欄，管理者在 `/admin/maintenance` 抓取紀錄查得到）
     - 替換後的明細會套用目前 `titles` 表的名稱、記上目前的 Fortune 帳號（`account_key`）、`scraped_at` 改成當下
+152. 花費金額修正紀錄（前端 2.9，擴充功能維持 3.7、不用改）：
+    - 新表 `purchase_audits`（`models.PurchaseAudit`：user_id、entry_id、account_key、修正前後金額與明細筆數、created_at）。`PushPurchases` 在 `replace: true` 時，於同一個交易裡先記下各訂單替換前的 `SUM(subtotal)`／筆數，寫入後只要金額或筆數有變就寫一筆——金額正確的訂單不會記錄
+    - 管理者端點 `GET /api/admin/purchase-audits`（最近 200 筆，join users），`/admin/maintenance` 新增「花費金額修正紀錄」摺疊區塊：使用者、訂單編號、修正前／後（金額＋明細筆數）、差額、時間
+    - 「無法自動修正」（重新解析也跟頁面小計對不上、或訂單在別的使用者底下）的訂單不會進這張表，只會出現在擴充功能操作記錄跟「抓取紀錄」的錯誤欄（`scrape_logs.error`）
+    - 2026/12/11 用臨時測試使用者實際打本機 API 驗證過：少算的訂單 ¥1,000（1 筆）替換成 ¥5,000（2 筆）留下一筆紀錄；同樣內容再替換一次沒有多記；測試資料已清除

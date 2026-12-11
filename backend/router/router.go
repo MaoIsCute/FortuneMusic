@@ -87,6 +87,7 @@ func Setup(cfg *config.Config) *gin.Engine {
 		api.POST("/admin/venues/bulk", handlers.BulkSetVenues)
 		api.GET("/admin/venues", handlers.GetKnownVenues)
 		api.GET("/admin/scrape-logs", handlers.GetAdminScrapeLogs)
+		api.GET("/admin/purchase-audits", handlers.GetAdminPurchaseAudits)
 		api.GET("/admin/sign-events", handlers.GetAdminSignEvents)
 		api.GET("/admin/prizes", handlers.GetAdminPrizes)
 		api.PUT("/admin/status", handlers.UpdateStatus)

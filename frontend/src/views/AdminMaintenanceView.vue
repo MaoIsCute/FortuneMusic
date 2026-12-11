@@ -280,6 +280,37 @@
         </el-table>
       </el-collapse-item>
 
+      <!-- 花費金額修正紀錄（擴充功能「檢查花費金額」實際替換過的訂單，金額正確的不會出現，見 CLAUDE.md #152） -->
+      <el-collapse-item name="audits">
+        <template #title>
+          <span class="collapse-title">花費金額修正紀錄</span>
+          <el-button size="small" style="margin-left:12px" @click.stop="loadPurchaseAudits">重新整理</el-button>
+        </template>
+        <div v-if="purchaseAudits.length === 0" class="empty">目前沒有任何訂單被修正過</div>
+        <el-table table-layout="auto" v-else :data="purchaseAudits" stripe>
+          <el-table-column label="使用者" min-width="140">
+            <template #default="{ row }">{{ row.user_name }}<br/><span class="sub-text">{{ row.user_email }}</span></template>
+          </el-table-column>
+          <el-table-column prop="entry_id" label="訂單編號" min-width="160" />
+          <el-table-column label="修正前" min-width="110" align="right">
+            <template #default="{ row }">¥{{ row.before_total.toLocaleString() }}<br/><span class="sub-text">{{ row.before_items }} 筆明細</span></template>
+          </el-table-column>
+          <el-table-column label="修正後" min-width="110" align="right">
+            <template #default="{ row }">¥{{ row.after_total.toLocaleString() }}<br/><span class="sub-text">{{ row.after_items }} 筆明細</span></template>
+          </el-table-column>
+          <el-table-column label="差額" min-width="90" align="right">
+            <template #default="{ row }">
+              <span :class="row.after_total >= row.before_total ? 'tag-error' : 'tag-ok'">
+                {{ row.after_total >= row.before_total ? '+' : '−' }}¥{{ Math.abs(row.after_total - row.before_total).toLocaleString() }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="時間" min-width="130">
+            <template #default="{ row }">{{ row.created_at ? row.created_at.replace('T', ' ').slice(0, 16) : '—' }}</template>
+          </el-table-column>
+        </el-table>
+      </el-collapse-item>
+
     </el-collapse>
   </div>
 </template>
@@ -288,7 +319,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { shortEventLabel } from '../utils/fullDetail'
-import { getAdminUsers, deleteUserRecords, deleteUserFullRecords, deleteUserPurchases, deleteUserSignEvents, deleteUserPrizes, previewUserRecords, previewUserFullRecords, previewUserPurchases, previewUserSignEvents, previewUserPrizes, getAdminScrapeLogs, normalizeMemberNames, getStatus, updateStatus, getPriceTiers, getUnpricedSingles, bulkSetPriceTiers, deletePriceTier } from '../api/index'
+import { getAdminUsers, deleteUserRecords, deleteUserFullRecords, deleteUserPurchases, deleteUserSignEvents, deleteUserPrizes, previewUserRecords, previewUserFullRecords, previewUserPurchases, previewUserSignEvents, previewUserPrizes, getAdminScrapeLogs, getAdminPurchaseAudits, normalizeMemberNames, getStatus, updateStatus, getPriceTiers, getUnpricedSingles, bulkSetPriceTiers, deletePriceTier } from '../api/index'
 
 const GROUP_LABELS = { nogizaka46: '乃木坂46', sakurazaka46: '櫻坂46', hinatazaka46: '日向坂46' }
 function groupLabel(g) { return GROUP_LABELS[g] || g || '—' }
@@ -315,7 +346,7 @@ function unitCount(code, count, serialsPerEntry) {
   return Math.round(count / perUnit)
 }
 
-const openSections = ref(['delete', 'fix', 'maintenance', 'prices', 'logs'])
+const openSections = ref(['delete', 'fix', 'maintenance', 'prices', 'logs', 'audits'])
 const normLoading = ref(false)
 const normResult  = ref(null)
 
@@ -477,6 +508,14 @@ function formatDuration(sec) {
   return m > 0 ? `${m}m${s}s` : `${s}s`
 }
 
+const purchaseAudits = ref([])
+async function loadPurchaseAudits() {
+  try {
+    const res = await getAdminPurchaseAudits()
+    purchaseAudits.value = res.data ?? []
+  } catch {}
+}
+
 async function loadScrapeLogs() {
   try {
     const res = await getAdminScrapeLogs()
@@ -597,6 +636,7 @@ async function removePriceTier(row) {
 onMounted(() => {
   loadUsers()
   loadScrapeLogs()
+  loadPurchaseAudits()
   loadStatus()
   loadPriceTiers()
 })

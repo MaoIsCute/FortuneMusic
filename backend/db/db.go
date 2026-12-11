@@ -127,7 +127,7 @@ func Init(cfg *config.Config) {
 	// 專輯單價改成依活動代號各自登記，同一團體兩張專輯都存 from = 0，舊索引會擋住第二筆。新索引由 AutoMigrate 建
 	DB.Exec(`DROP INDEX IF EXISTS idx_price_tier_group_from`)
 
-	if err := DB.AutoMigrate(&models.User{}, &models.Record{}, &models.FullRecord{}, &models.SignEvent{}, &models.Purchase{}, &models.ScrapeLog{}, &models.Title{}, &models.Venue{}, &models.Prize{}, &models.SiteStatus{}, &models.PriceTier{}, &models.TicketHolding{}, &models.UnpaidApply{}, &models.FortuneAccount{}, &models.FullSerialCount{}); err != nil {
+	if err := DB.AutoMigrate(&models.User{}, &models.Record{}, &models.FullRecord{}, &models.SignEvent{}, &models.Purchase{}, &models.ScrapeLog{}, &models.Title{}, &models.Venue{}, &models.Prize{}, &models.SiteStatus{}, &models.PriceTier{}, &models.TicketHolding{}, &models.UnpaidApply{}, &models.FortuneAccount{}, &models.FullSerialCount{}, &models.PurchaseAudit{}); err != nil {
 		log.Fatal("AutoMigrate failed:", err)
 	}
 

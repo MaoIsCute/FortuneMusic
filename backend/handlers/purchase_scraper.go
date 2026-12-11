@@ -140,6 +140,12 @@ func PushPurchases(c *gin.Context) {
 	tx := db.DB.Begin()
 	defer tx.Rollback()
 	replaced := 0
+	type entrySum struct {
+		EntryID  string
+		Subtotal int
+		Items    int
+	}
+	beforeSums := map[string]entrySum{} // 替換前各訂單的金額／明細筆數，寫 PurchaseAudit 用
 	if req.Replace {
 		entrySet := map[string]bool{}
 		entryIDs := []string{}
@@ -150,6 +156,14 @@ func PushPurchases(c *gin.Context) {
 			}
 		}
 		if len(entryIDs) > 0 {
+			var sums []entrySum
+			tx.Model(&models.Purchase{}).
+				Select("entry_id, SUM(subtotal) AS subtotal, COUNT(*) AS items").
+				Where("user_id = ? AND entry_id IN ?", user.ID, entryIDs).
+				Group("entry_id").Scan(&sums)
+			for _, s := range sums {
+				beforeSums[s.EntryID] = s
+			}
 			res := tx.Where("user_id = ? AND entry_id IN ?", user.ID, entryIDs).Delete(&models.Purchase{})
 			if res.Error != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "替換花費記錄失敗"})
@@ -242,6 +256,34 @@ func PushPurchases(c *gin.Context) {
 			}
 		} else {
 			newCount = len(batch)
+		}
+	}
+	if req.Replace {
+		// 有實際變動的訂單記一筆修正紀錄（金額或明細筆數不同），管理頁「花費金額修正紀錄」看得到
+		afterSums := map[string]entrySum{}
+		for _, p := range newPurchases {
+			s := afterSums[p.EntryID]
+			s.Subtotal += p.Subtotal
+			s.Items++
+			afterSums[p.EntryID] = s
+		}
+		audits := []models.PurchaseAudit{}
+		for id, a := range afterSums {
+			b := beforeSums[id]
+			if a.Subtotal == b.Subtotal && a.Items == b.Items {
+				continue
+			}
+			audits = append(audits, models.PurchaseAudit{
+				UserID: user.ID, EntryID: id, AccountKey: accountKey,
+				BeforeTotal: b.Subtotal, AfterTotal: a.Subtotal, BeforeItems: b.Items, AfterItems: a.Items,
+				CreatedAt: now,
+			})
+		}
+		if len(audits) > 0 {
+			if err := tx.Create(&audits).Error; err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "替換花費記錄失敗"})
+				return
+			}
 		}
 	}
 	if err := tx.Commit().Error; err != nil {

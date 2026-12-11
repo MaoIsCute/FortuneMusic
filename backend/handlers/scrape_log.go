@@ -43,6 +43,35 @@ func PushScrapeLog(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
+// GetAdminPurchaseAudits（管理者）最近 200 筆「檢查花費金額」實際修正過的訂單（見 CLAUDE.md #152）。
+func GetAdminPurchaseAudits(c *gin.Context) {
+	if !checkAdmin(c) {
+		return
+	}
+	type row struct {
+		ID          uint      `json:"id"`
+		UserName    string    `json:"user_name"`
+		UserEmail   string    `json:"user_email"`
+		EntryID     string    `json:"entry_id"`
+		BeforeTotal int       `json:"before_total"`
+		AfterTotal  int       `json:"after_total"`
+		BeforeItems int       `json:"before_items"`
+		AfterItems  int       `json:"after_items"`
+		CreatedAt   time.Time `json:"created_at"`
+	}
+	var rows []row
+	db.DB.Model(&models.PurchaseAudit{}).
+		Select("purchase_audits.id, users.name AS user_name, users.email AS user_email, purchase_audits.entry_id, purchase_audits.before_total, purchase_audits.after_total, purchase_audits.before_items, purchase_audits.after_items, purchase_audits.created_at").
+		Joins("JOIN users ON users.id = purchase_audits.user_id").
+		Order("purchase_audits.created_at DESC").
+		Limit(200).
+		Scan(&rows)
+	if rows == nil {
+		rows = []row{}
+	}
+	c.JSON(http.StatusOK, rows)
+}
+
 func GetAdminScrapeLogs(c *gin.Context) {
 	if !checkAdmin(c) {
 		return
