@@ -62,7 +62,7 @@ export const MEMBERS = {
   '中村麗乃':             { gen: 3, active: false, group: 'nogizaka46', kana: 'なかむられの' },
   '向井葉月':             { gen: 3, active: false, group: 'nogizaka46', kana: 'むかいはづき' },
   '山下美月':             { gen: 3, active: false, group: 'nogizaka46', kana: 'やましたみづき' },
-  '吉田綾乃クリスティー': { gen: 3, active: true, group: 'nogizaka46', kana: 'よしだあやのくりすてぃー' },
+  '吉田綾乃クリスティー': { gen: 3, active: false, group: 'nogizaka46', kana: 'よしだあやのくりすてぃー' },
   '与田祐希':             { gen: 3, active: false, group: 'nogizaka46', kana: 'よだゆうき' },
   // 4期
   '遠藤さくら':           { gen: 4, active: true, group: 'nogizaka46', kana: 'えんどうさくら' },
@@ -140,9 +140,9 @@ export const MEMBERS = {
   '武元唯衣':   { gen: 12, active: false, group: 'sakurazaka46', kana: 'たけもとゆい' },
   '田村保乃':   { gen: 12, active: true, group: 'sakurazaka46', kana: 'たむらほの' },
   '藤吉夏鈴':   { gen: 12, active: true, group: 'sakurazaka46', kana: 'ふじよしかりん' },
-  '増本綺良':   { gen: 12, active: true, group: 'sakurazaka46', kana: 'ますもときら' },
+  '増本綺良':   { gen: 12, active: false, group: 'sakurazaka46', kana: 'ますもときら' },
   '松平璃子':   { gen: 12, active: false, group: 'sakurazaka46', kana: 'まつだいらりこ' },
-  '松田里奈':   { gen: 12, active: true, group: 'sakurazaka46', kana: 'まつだりな' },
+  '松田里奈':   { gen: 12, active: false, group: 'sakurazaka46', kana: 'まつだりな' },
   '森田ひかる': { gen: 12, active: true, group: 'sakurazaka46', kana: 'もりたひかる' },
   '守屋麗奈':   { gen: 12, active: true, group: 'sakurazaka46', kana: 'もりやれな' },
   '山﨑天':     { gen: 12, active: true, group: 'sakurazaka46', kana: 'やまさきてん' },
@@ -194,8 +194,8 @@ export const MEMBERS = {
   // 3期
   '上村ひなの': { gen: 23, active: true, group: 'hinatazaka46', kana: 'かみむらひなの' },
   '髙橋未来虹': { gen: 23, active: true, group: 'hinatazaka46', kana: 'たかはしみくに' },
-  '森本茉莉':   { gen: 23, active: true, group: 'hinatazaka46', kana: 'もりもとまり' },
-  '山口陽世':   { gen: 23, active: true, group: 'hinatazaka46', kana: 'やまぐちはるよ' },
+  '森本茉莉':   { gen: 23, active: false, group: 'hinatazaka46', kana: 'もりもとまり' },
+  '山口陽世':   { gen: 23, active: false, group: 'hinatazaka46', kana: 'やまぐちはるよ' },
   // 4期（現役＋畢業混排）
   '石塚瑶季':   { gen: 24, active: true, group: 'hinatazaka46', kana: 'いしづかたまき' },
   '岸帆夏':     { gen: 24, active: false, group: 'hinatazaka46', kana: 'きしほのか' },
