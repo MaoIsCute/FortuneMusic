@@ -233,7 +233,7 @@ LoginView → GET http://localhost:8080/auth/google
 - 有效期 30 天，存 DB（`users.refresh_token`，**只存雜湊** `"h:" + SHA-256 hex`，見 #154）+ httpOnly cookie `ft_rt`（`Path=/auth`、`SameSite=Strict`，前端 JS 讀不到）
 - 每次 `/auth/refresh` 都輪替成新的一組（期限也重新算 30 天）；剛被換掉的舊組在 60 秒內（`prev_refresh_token`）仍可換 access token，給多分頁同時 refresh 用
 - 一個使用者同時只有一組 refresh token：在另一台裝置登入會讓前一台下次 refresh 失敗、需要重新登入（改版前就是這樣）
-- 前後端不同網域，`/auth/token`、`/auth/refresh`、`/auth/logout` 由 `frontend/vercel.json` rewrite（本機是 `vite.config.js` proxy）轉發到後端，cookie 才是第一方的；**這三支前端一律用相對路徑打（`authApi`），不要改回打 `VITE_API_URL`**
+- 前後端不同網域，`/auth/token`、`/auth/refresh`、`/auth/logout` 由**根目錄** `vercel.json` 的 `rewrites` 轉發到後端（本機是 `vite.config.js` proxy；Vercel 用的是根目錄的 `experimentalServices` 設定，寫在 `frontend/vercel.json` 的 rewrite 不會生效，見 #156），cookie 才是第一方的；**這三支前端一律用相對路徑打（`authApi`），不要改回打 `VITE_API_URL`**
 - 30 天內不需重新登入；登出會清掉 DB 的 refresh token 跟 cookie
 
 ### ScrapeToken
@@ -797,7 +797,7 @@ ADMIN_EMAIL=...
     - **token 移出 localStorage**：access token 只放記憶體，refresh token 改成後端設的 httpOnly cookie（細節見「Token 機制」）。舊版使用者 localStorage 裡的 refresh token 會在第一次載入新版時送一次給 `/auth/refresh`，後端驗證成功改發 cookie、前端刪掉 localStorage 那份，不用重新登入。重新整理頁面時 router guard 會先 `restoreSession()`（換 token + 取 `/api/me`），順便修好「管理者頁面直接重新整理會被導回 Dashboard」（原本 guard 跑的時候 `auth.user` 還沒載入）
     - **ScrapeToken 可重新產生**：同步工具頁新增「重新產生同步金鑰」區塊（頁內確認），其他電腦的擴充功能要各自重新點「連結同步工具」
     - **OAuth 回調失敗改導回登入頁**：原本 token 交換失敗等情況直接吐英文 JSON，改成導回 `/?error=login_failed`，登入頁顯示「Google 登入失敗」，錯誤細節寫在後端 log
-    - 2026/12/30 用臨時測試使用者打本機 API 驗證過：舊版 body token → 200 + 發 cookie；只帶 cookie → 200；重新產生金鑰 → 新值；登出 → cookie 清除，舊 token 再用 → 401；Vite proxy `/auth/refresh` 正常轉發。**正式環境要部署後實際登入一次確認 Vercel rewrite 有把 Set-Cookie 帶回來**
+    - 2026/12/30 用臨時測試使用者打本機 API 驗證過：舊版 body token → 200 + 發 cookie；只帶 cookie → 200；重新產生金鑰 → 新值；登出 → cookie 清除，舊 token 再用 → 401；Vite proxy `/auth/refresh` 正常轉發。正式環境 rewrite 一開始沒生效，見 #156
 154. 安全性修正剩下的幾項（擴充功能 v3.8，`MinExtensionVersion` 維持 3.6；前端跟 #153 同批，3.1）：
     - **CORS 只放行自家擴充功能**：原本放行任何 `chrome-extension://` 來源，改成只放行 `chrome-extension://gdclpkfeiocedicokoenhconeoocigeh`
     - **refresh token 只存雜湊＋每次輪替**：DB 存 `"h:" + SHA-256 hex`，`db.go` 啟動時把舊的明文一次轉成雜湊（冪等，靠 `h:` 前綴分辨）。每次 refresh 換新的一組，用條件更新（`WHERE refresh_token = 舊雜湊`）確保同時兩個請求只有一個換成功，舊組 60 秒內仍可換 access token（`users.prev_refresh_token`/`prev_refresh_token_until`）
@@ -812,3 +812,4 @@ ADMIN_EMAIL=...
     - **Element Plus 按需載入**：`main.js` 原本 `app.use(ElementPlus)` 整包載入，還把 `@element-plus/icons-vue` 全部圖示註冊成全域元件（整個前端一個圖示都沒用）；改用 `unplugin-vue-components` 的 `ElementPlusResolver({ importStyle: false })`（`vite.config.js`），元件依各頁實際用到的自動引入、跟著頁面拆 chunk，樣式仍由 `main.js` 引入整份 CSS。主 bundle 1,099KB（gzip 345KB）→ 117KB（gzip 44KB）。`@element-plus/icons-vue` 套件還在 package.json，之後要用圖示要在元件裡自己 import。**新增頁面直接寫 `<el-xxx>` 就好，不用 import，也不要再改回全域 `app.use(ElementPlus)`**；`ElMessage`／`ElMessageBox` 照舊從 `element-plus` import
     - **伺服器喚醒中提示**（`utils/serverWake.js`）：`api`／`authApi` 兩個 axios instance 都掛 `trackSlowRequests()`，有任何請求超過 4 秒還沒回來，`App.vue` 最上方顯示「伺服器喚醒中，第一次連線可能需要 30～60 秒，請稍候…」，全部請求結束就收起來。tracking 的 interceptor 要比 401 重試的 interceptor 先掛，重試時計數才不會多算
     - 2026/12/31 驗證：無頭 Chrome 用正式 build 逐頁載入 17 個頁面（含管理頁，用管理者帳號的 `prev_refresh_token` 備用欄位暫時發 10 分鐘測試 token，驗完已還原原值），全部沒有未解析的 `<el-*>` 標籤、沒有 JS 例外或 console 錯誤，截圖確認樣式正常；用 CDP 把 `/status` 延遲 8 秒模擬冷啟動，2 秒時沒有提示、6 秒時出現、請求回來後消失。另外確認正式環境 Render 前面的 Cloudflare 已經有 brotli 壓縮，不用另外加 gzip
+156. #153 上線後正式環境 `/auth/token`、`/auth/refresh`、`/auth/logout` 回 405（拿到的是前端 index.html）→ Vercel 專案用的是 repo 根目錄 `vercel.json`（`experimentalServices`：frontend + backend 兩個 service），`frontend/vercel.json` 裡的 rewrite 完全不會被讀到；SPA 深層連結本來就由 services 的 vite 設定處理，所以之前沒發現。修正：三支 rewrite 搬到根目錄 `vercel.json` 頂層 `rewrites`。部署後實測：`POST /auth/refresh` 沒帶 cookie → 後端回 401 JSON、`POST /auth/logout` 回應的 `Set-Cookie: ft_rt=...; Path=/auth; HttpOnly; Secure; SameSite=Strict` 有經過 Vercel 帶回來、`/admin/users` 深層連結仍是 200。上線到修正之間約 10 分鐘，這段時間打開網站的人會被導回登入頁、且登入會失敗（舊版 localStorage 的 refresh token 也在那次失敗的 refresh 後被前端刪掉，這些人要重新登入一次）。`frontend/vercel.json` 現在沒有作用，之後改 Vercel 設定一律改根目錄那份
