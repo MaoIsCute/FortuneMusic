@@ -44,7 +44,7 @@
       <el-switch v-model="isDark" @change="themeStore.toggleDark()" active-text="🌙" inactive-text="☀️" />
       <span class="version">v{{ APP_VERSION }}</span>
       <span class="user">{{ auth.user?.name }}</span>
-      <el-button size="small" @click="auth.logout(); router.push('/')">登出</el-button>
+      <el-button size="small" @click="onLogout">登出</el-button>
     </div>
   </nav>
 </template>
@@ -54,8 +54,14 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useThemeStore } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
+import { logout } from '../api/index'
 
-const APP_VERSION = '3.0'
+const APP_VERSION = '3.1'
+
+async function onLogout() {
+  await logout()
+  router.push('/')
+}
 
 const router = useRouter()
 const route  = useRoute()

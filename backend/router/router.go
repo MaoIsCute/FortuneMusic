@@ -1,8 +1,6 @@
 package router
 
 import (
-	"strings"
-
 	"fortune-tracker/config"
 	"fortune-tracker/handlers"
 	"fortune-tracker/middleware"
@@ -11,21 +9,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// 擴充功能 ID 由 extension/manifest.json 的 "key" 決定，前端 AuthCallbackView/ScrapeView 也寫死同一個
+const extensionOrigin = "chrome-extension://gdclpkfeiocedicokoenhconeoocigeh"
+
 func Setup(cfg *config.Config) *gin.Engine {
 	handlers.InitAdmin(cfg.AdminEmail)
 	r := gin.Default()
 
 	r.Use(cors.New(cors.Config{
+		// 擴充功能只放行我們自己的 ID（manifest 有 key，開發版跟正式版 ID 一樣），
+		// 不再接受任意 chrome-extension:// 來源
 		AllowOriginFunc: func(origin string) bool {
 			return origin == "http://localhost:5173" ||
 				(cfg.FrontendURL != "" && origin == cfg.FrontendURL) ||
-				strings.HasPrefix(origin, "chrome-extension://")
+				origin == extensionOrigin
 		},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Impersonate-User", "X-Extension-Version"},
 		ExposeHeaders:    []string{"X-Latest-Extension-Version"},
 		AllowCredentials: true,
 	}))
+
+	// 任何成功的寫入（同步上傳、管理者修正／刪除）都讓全員統計快取作廢，見 middleware/cache.go
+	r.Use(middleware.InvalidateCacheOnWrite())
 
 	// Gin 不像 net/http 的 ServeMux 會自動把 HEAD 導到同路徑的 GET handler，兩個方法要分開註冊；
 	// UptimeRobot 的 HTTP(s) monitor 預設是送 HEAD 請求，只註冊 GET 的話 HEAD 會直接 404（連
@@ -38,16 +44,19 @@ func Setup(cfg *config.Config) *gin.Engine {
 	// 公開網址會失效）；維護模式開關、擴充功能最新版本號都從這裡取得
 	r.GET("/status", handlers.GetStatus)
 
-	r.GET("/auth/google", handlers.GoogleLogin(cfg))
-	r.GET("/auth/google/callback", handlers.GoogleCallback(cfg))
-	r.POST("/auth/token", handlers.ExchangeToken)
-	r.POST("/auth/refresh", handlers.RefreshJWT(cfg))
+	authGroup := r.Group("/auth", middleware.AuthRateLimit())
+	{
+		authGroup.GET("/google", handlers.GoogleLogin(cfg))
+		authGroup.GET("/google/callback", handlers.GoogleCallback(cfg))
+		authGroup.POST("/token", handlers.ExchangeToken(cfg))
+		authGroup.POST("/refresh", handlers.RefreshJWT(cfg))
+		authGroup.POST("/logout", handlers.Logout(cfg))
+	}
 
 	// 供瀏覽器擴充功能使用（以 scrape_token 驗證，不需 JWT），額外要求 X-Extension-Version
 	// header 達到最低版本才放行（見 middleware.ExtensionVersionRequired）
-	scrape := r.Group("/scrape", middleware.ExtensionVersionRequired())
+	scrape := r.Group("/scrape", middleware.ScrapeRateLimit(), middleware.ExtensionVersionRequired())
 	{
-		scrape.POST("", handlers.PublicScrape)
 		scrape.POST("/push", handlers.PushRecords)
 		scrape.POST("/check-orders", handlers.CheckOrders)
 		scrape.POST("/update-titles", handlers.UpdateTitles)
@@ -96,7 +105,7 @@ func Setup(cfg *config.Config) *gin.Engine {
 		api.POST("/admin/price-tiers/bulk", handlers.BulkSetPriceTiers)
 		api.DELETE("/admin/price-tiers/:id", handlers.DeletePriceTier)
 		api.GET("/scrape-token", handlers.GetScrapeToken)
-		api.POST("/scrape", handlers.TriggerScrape)
+		api.POST("/scrape-token/regenerate", handlers.RegenerateScrapeToken)
 		api.GET("/records", handlers.GetRecords)
 		api.GET("/stats", handlers.GetStats)
 		api.GET("/stats/overall", handlers.GetOverallStats)
@@ -122,16 +131,21 @@ func Setup(cfg *config.Config) *gin.Engine {
 		api.GET("/purchases/stats/overall", handlers.GetPurchaseOverallStats)
 		api.GET("/purchases/stats/by-single", handlers.GetPurchaseStatsBySingle)
 		api.GET("/purchases/stats/by-member", handlers.GetPurchaseStatsByMember)
-		api.GET("/global/stats/overall", handlers.GetGlobalOverallStats)
-		api.GET("/global/stats/detail", handlers.GetGlobalDetailStats)
-		api.GET("/global/stats/order-sequence", handlers.GetGlobalOrderSequenceStats)
-		api.GET("/global/stats/by-member", handlers.GetGlobalStatsByMember)
-		api.GET("/global/stats/by-single", handlers.GetGlobalStatsBySingle)
-		api.GET("/global/full/stats/overall", handlers.GetGlobalFullOverallStats)
-		api.GET("/global/full/stats/by-member", handlers.GetGlobalFullStatsByMember)
-		api.GET("/global/full/stats/by-region", handlers.GetGlobalFullStatsByRegion)
-		api.GET("/global/full/stats/detail", handlers.GetGlobalFullDetailStats)
-		api.GET("/global/full/stats/by-single", handlers.GetGlobalFullStatsBySingle)
+	}
+
+	// 全員統計跟是誰在看無關，整站共用一份回應快取（5 分鐘，有寫入就作廢）
+	global := api.Group("/global", middleware.GlobalStatsCache())
+	{
+		global.GET("/stats/overall", handlers.GetGlobalOverallStats)
+		global.GET("/stats/detail", handlers.GetGlobalDetailStats)
+		global.GET("/stats/order-sequence", handlers.GetGlobalOrderSequenceStats)
+		global.GET("/stats/by-member", handlers.GetGlobalStatsByMember)
+		global.GET("/stats/by-single", handlers.GetGlobalStatsBySingle)
+		global.GET("/full/stats/overall", handlers.GetGlobalFullOverallStats)
+		global.GET("/full/stats/by-member", handlers.GetGlobalFullStatsByMember)
+		global.GET("/full/stats/by-region", handlers.GetGlobalFullStatsByRegion)
+		global.GET("/full/stats/detail", handlers.GetGlobalFullDetailStats)
+		global.GET("/full/stats/by-single", handlers.GetGlobalFullStatsBySingle)
 	}
 
 	return r

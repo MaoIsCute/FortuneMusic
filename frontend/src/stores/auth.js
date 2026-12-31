@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
 
+// access token 只放記憶體，refresh token 是後端設的 httpOnly cookie，兩者都不放 localStorage
+// （XSS 偷不到）。重新整理頁面後由 api/index.js 的 restoreSession() 用 cookie 換回 access token。
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     user: null,
-    token: localStorage.getItem('token') || null,
-    refreshToken: localStorage.getItem('refreshToken') || null,
+    token: null,
   }),
   getters: {
     isLoggedIn: (state) => !!state.token,
@@ -12,21 +13,13 @@ export const useAuthStore = defineStore('auth', {
   actions: {
     setToken(token) {
       this.token = token
-      localStorage.setItem('token', token)
-    },
-    setRefreshToken(rt) {
-      this.refreshToken = rt
-      localStorage.setItem('refreshToken', rt)
     },
     setUser(user) {
       this.user = user
     },
-    logout() {
+    clear() {
       this.token = null
-      this.refreshToken = null
       this.user = null
-      localStorage.removeItem('token')
-      localStorage.removeItem('refreshToken')
     },
   },
 })

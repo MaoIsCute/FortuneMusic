@@ -1,20 +1,15 @@
 ﻿import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+// Element Plus 元件由 vite.config.js 的 unplugin-vue-components 依實際用到的自動引入，
+// 這裡只載入整份樣式（含 ElMessage／ElMessageBox／v-loading 會用到的樣式）
 import 'element-plus/dist/index.css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router/index'
 
 const app = createApp(App)
 const pinia = createPinia()
 
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-  app.component(key, component)
-}
-
 app.use(pinia)
 app.use(router)
-app.use(ElementPlus)
 app.mount('#app')

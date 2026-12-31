@@ -2,13 +2,62 @@ import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
 import { useImpersonateStore } from '../stores/impersonate'
+import { trackSlowRequests } from '../utils/serverWake'
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8080',
 })
 
+// /auth/token、/auth/refresh、/auth/logout 走同網域（Vercel rewrite／Vite proxy 轉發到後端），
+// 後端設的 httpOnly refresh cookie 才會是第一方 cookie（見 backend/handlers/auth.go）
+const authApi = axios.create({ baseURL: '', withCredentials: true })
+
+// 請求太久沒回來時顯示「伺服器喚醒中」（見 utils/serverWake.js）；要比下面的 interceptor 先掛，
+// 401 重試時才會先結束舊請求的計數再開始新的
+trackSlowRequests(api)
+trackSlowRequests(authApi)
+
+// 同時間只發一個 refresh，其他人共用同一個 promise
+let refreshPromise = null
+function refreshAccessToken() {
+  if (!refreshPromise) {
+    // 舊版前端把 refresh token 存在 localStorage：第一次送上去讓後端改發 cookie，之後刪掉
+    const legacy = localStorage.getItem('refreshToken')
+    refreshPromise = authApi.post('/auth/refresh', legacy ? { refresh_token: legacy } : {})
+      .then((res) => {
+        useAuthStore().setToken(res.data.token)
+        return res.data.token
+      })
+      .finally(() => {
+        localStorage.removeItem('refreshToken')
+        localStorage.removeItem('token')
+        refreshPromise = null
+      })
+  }
+  return refreshPromise
+}
+
+// 重新整理頁面後用 cookie 換回 access token（記憶體裡的已經不見了），一個頁面只試一次
+let restoreTried = false
+export async function restoreSession() {
+  const auth = useAuthStore()
+  if (auth.isLoggedIn || restoreTried) return auth.isLoggedIn
+  restoreTried = true
+  try {
+    await refreshAccessToken()
+    const me = await api.get('/api/me')
+    auth.setUser(me.data)
+  } catch {}
+  return auth.isLoggedIn
+}
+
+export async function logout() {
+  try { await authApi.post('/auth/logout') } catch {}
+  useAuthStore().clear()
+}
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token')
+  const token = useAuthStore().token
   if (token) config.headers.Authorization = 'Bearer ' + token
   const impersonateStore = useImpersonateStore()
   if (impersonateStore.user) {
@@ -17,9 +66,8 @@ api.interceptors.request.use((config) => {
   return config
 })
 
-let isRefreshing = false
 let networkErrorShown = false
-let pendingRequests = []
+let loggedOutShown = false
 
 api.interceptors.response.use(
   (res) => res,
@@ -29,47 +77,26 @@ api.interceptors.response.use(
       ElMessage({ type: 'error', message: '無法連線到伺服器，請稍後再試', duration: 4000,
         onClose: () => { networkErrorShown = false } })
     }
-    const isAuthEndpoint = error.config?.url?.includes('/auth/')
-    if (error.response?.status === 401 && !error.config._retry && !isAuthEndpoint) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          pendingRequests.push({ resolve, reject })
-        }).then(() => {
-          error.config.headers.Authorization = 'Bearer ' + localStorage.getItem('token')
-          return api(error.config)
-        })
-      }
-
+    if (error.response?.status === 401 && !error.config._retry) {
       error.config._retry = true
-      isRefreshing = true
-      const rt = localStorage.getItem('refreshToken')
-      if (rt) {
-        try {
-          const res = await api.post('/auth/refresh', { refresh_token: rt })
-          const newToken = res.data.token
-          const auth = useAuthStore()
-          auth.setToken(newToken)
-          error.config.headers.Authorization = 'Bearer ' + newToken
-          pendingRequests.forEach(p => p.resolve())
-          pendingRequests = []
-          isRefreshing = false
-          return api(error.config)
-        } catch {
-          pendingRequests.forEach(p => p.reject())
-          pendingRequests = []
-          isRefreshing = false
+      try {
+        const newToken = await refreshAccessToken()
+        error.config.headers.Authorization = 'Bearer ' + newToken
+        return api(error.config)
+      } catch {
+        if (!loggedOutShown) {
+          loggedOutShown = true
+          useAuthStore().clear()
+          ElMessage.warning('登入已過期，請重新登入')
+          setTimeout(() => { window.location.href = '/' }, 1500)
         }
       }
-      const auth = useAuthStore()
-      auth.logout()
-      ElMessage.warning('登入已過期，請重新登入')
-      setTimeout(() => { window.location.href = '/' }, 1500)
     }
     return Promise.reject(error)
   }
 )
 
-export const exchangeToken = (code) => api.post('/auth/token', { code })
+export const exchangeToken = (code) => authApi.post('/auth/token', { code })
 export const getStats = () => api.get('/api/stats/overall')
 export const getStatsByDate = () => api.get('/api/stats/by-date')
 export const getStatsBySession = () => api.get('/api/stats/by-session')
@@ -79,7 +106,7 @@ export const getOrderSequenceStats = (params = {}) => api.get('/api/stats/order-
 export const getRecords = (params = {}) => api.get('/api/records', { params: { page_size: 100, ...params } })
 export const getMe = () => api.get('/api/me')
 export const getScrapeToken = () => api.get('/api/scrape-token')
-export const triggerScrape = (cookie) => api.post('/api/scrape', { cookie })
+export const regenerateScrapeToken = () => api.post('/api/scrape-token/regenerate')
 export const getAdminTitleIssues = () => api.get('/api/admin/title-issues')
 export const getAdminKnownTitles = () => api.get('/api/admin/titles')
 export const fixSingleTitle = (group, single_number, single_name, org_album_name = '', release_date = '') => api.put('/api/admin/title', { group, single_number, single_name, org_album_name, release_date })

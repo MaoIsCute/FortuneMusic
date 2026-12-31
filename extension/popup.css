@@ -206,4 +206,5 @@ input:focus { border-color: #7c3aed; }
   font-weight: 600;
   margin-bottom: 1px;
 }
-.log-entry-body { opacity: 0.85; }
+.log-entry-body { opacity: 0.85; white-space: pre-line; }
+.group-hint { white-space: pre-line; }

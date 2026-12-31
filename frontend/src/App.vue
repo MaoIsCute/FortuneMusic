@@ -1,4 +1,10 @@
 ﻿<template>
+  <Transition name="wake">
+    <div v-if="serverSlow" class="server-wake" role="status">
+      <span class="server-wake-dot"></span>
+      伺服器喚醒中，第一次連線可能需要 30～60 秒，請稍候…
+    </div>
+  </Transition>
   <MaintenanceView v-if="maintenance" :message="maintenanceMsg" />
   <div v-else :class="['app', themeStore.isDark ? 'dark' : '']">
     <ImpersonateBanner />
@@ -20,6 +26,7 @@ import { useThemeStore } from './stores/theme'
 import { useAuthStore } from './stores/auth'
 import { useImpersonateStore } from './stores/impersonate'
 import { getMe, getStatus } from './api/index'
+import { serverSlow } from './utils/serverWake'
 
 const themeStore = useThemeStore()
 const auth = useAuthStore()
@@ -54,6 +61,21 @@ onMounted(async () => {
   --color-gradient: linear-gradient(135deg, #6366f1 0%, #818cf8 100%);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
+.server-wake {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 3000;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 18px; border-radius: 999px;
+  background: #fff; color: #4b4f6b; font-size: 14px;
+  box-shadow: 0 4px 16px rgba(99, 102, 241, 0.25); border: 1px solid #e0e1fb;
+}
+html.dark .server-wake { background: #252840; color: #d4d8e3; border-color: #3a3f5c; }
+.server-wake-dot {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--color-primary);
+  animation: wake-pulse 1.2s ease-in-out infinite;
+}
+@keyframes wake-pulse { 0%, 100% { opacity: 0.3; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.1); } }
+.wake-enter-active, .wake-leave-active { transition: opacity 0.3s, transform 0.3s; }
+.wake-enter-from, .wake-leave-to { opacity: 0; transform: translate(-50%, -8px); }
 body { font-family: 'Inter', sans-serif; background: #f5f7fa; color: #303133; }
 html.dark body { background: #1a1a2e; color: #e5eaf3; }
 html.dark {

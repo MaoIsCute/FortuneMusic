@@ -1,5 +1,6 @@
 ﻿import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { restoreSession } from '../api/index'
 
 const routes = [
   { path: '/', name: 'Login', component: () => import('../views/LoginView.vue'), meta: { public: true } },
@@ -35,6 +36,9 @@ const DATA_ROUTES = new Set(['Dashboard', 'Records', 'RecordsAnalysis', 'Spendin
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  // 重新整理頁面後記憶體裡的 access token 不見了，先用 refresh cookie 換回來（順便取得 user，
+  // 管理者路由才判斷得了 is_admin）
+  if (!to.meta.public && !auth.isLoggedIn) await restoreSession()
   if (!to.meta.public && !auth.isLoggedIn) {
     localStorage.setItem('redirectAfterLogin', to.fullPath)
     return { name: 'Login' }

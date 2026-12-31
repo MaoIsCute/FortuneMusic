@@ -4,6 +4,7 @@
       <div class="logo">🎵 Fortune Tracker</div>
       <p class="subtitle">乃木坂46 抽選統計</p>
       <p v-if="cancelled" class="cancelled-msg">已取消登入，請重新嘗試。</p>
+      <p v-else-if="loginFailed" class="cancelled-msg">Google 登入失敗，請再試一次；持續失敗請聯絡管理者。</p>
       <a :href="googleLoginUrl" class="google-btn">
         <img src="https://www.google.com/favicon.ico" width="18" />
         Google でログイン
@@ -18,6 +19,7 @@ const route = useRoute()
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080'
 const googleLoginUrl = apiUrl + '/auth/google'
 const cancelled = route.query.error === 'cancelled'
+const loginFailed = route.query.error === 'login_failed'
 </script>
 
 <style scoped>

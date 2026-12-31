@@ -62,7 +62,7 @@ fortunemusic/
 │   ├── handlers/
 │   │   ├── auth.go               # Google OAuth → opaque code → JWT + refresh token
 │   │   ├── user.go               # GET /api/me（含 is_admin）
-│   │   ├── scraper.go            # TriggerScrape、PublicScrape、PushRecords（批次查重+批次寫入）、CheckOrders、UpdateTitles
+│   │   ├── scraper.go            # PushRecords（批次查重+批次寫入）、CheckOrders、UpdateTitles
 │   │   ├── full_scraper.go       # PushFullRecords（全握+簽名會共用，批次查重+批次寫入）、GetFullRecords、GetSignEvents
 │   │   ├── full_stats.go         # GetFullOverallStats、GetFullStatsByMember、GetFullStatsBySingle、GetFullDetailStats（venue 列入 GROUP BY）
 │   │   ├── online_calc.go        # 付款模擬：GetOnlineCalcSingles（各團體最新單曲）、GetOnlineCalcSummary（券面保有数當已確定 + 未付款中選單格子明細）
@@ -74,8 +74,9 @@ fortunemusic/
 │   │   └── stats.go              # 個握各種統計 endpoint（含 GetDetailStats、GetOrderSequenceStats）
 │   ├── middleware/auth.go        # JWT 驗證（claims 含 userID + email）
 │   ├── middleware/impersonate.go # 管理者代理：X-Impersonate-User header 可切換操作身份
-│   ├── scraper/scraper.go        # 伺服器端爬蟲邏輯（goquery，舊版）
-│   └── router/router.go          # 路由 + CORS（含正式環境 URL + chrome-extension://）
+│   ├── middleware/ratelimit.go   # /auth 依 IP、/scrape 依同步金鑰限流（見 #154）
+│   ├── middleware/cache.go       # /api/global 全員統計回應快取（5 分鐘，任何成功寫入就作廢，見 #155）
+│   └── router/router.go          # 路由 + CORS（localhost:5173、FRONTEND_URL、只放行自家擴充功能 ID）
 ├── frontend/
 │   ├── src/
 │   │   ├── api/index.js          # axios + interceptors（401 自動 refresh）
@@ -123,14 +124,14 @@ fortunemusic/
 | GET | `/auth/google` | 無 | 導向 Google OAuth |
 | GET | `/auth/google/callback` | 無 | Google 回調，產生 opaque code |
 | POST | `/auth/token` | 無 | 用 opaque code 換 JWT + refresh token |
-| POST | `/auth/refresh` | 無 | 用 refresh token 換新 JWT |
-| POST | `/scrape` | ScrapeToken | 舊版，伺服器端爬蟲 |
+| POST | `/auth/refresh` | 無 | 用 refresh token cookie 換新 JWT（舊版 body 帶 `refresh_token` 仍接受一次並改發 cookie） |
+| POST | `/auth/logout` | 無 | 清掉 refresh token（DB + cookie） |
 | POST | `/scrape/push` | ScrapeToken | 接受擴充功能推送的已解析記錄 |
 | POST | `/scrape/check-orders` | ScrapeToken | 回傳 order ID 清單中哪些是新訂單 |
 | POST | `/scrape/update-titles` | ScrapeToken | 批次更新既有訂單的 single_name |
 | GET | `/api/me` | JWT | 取得登入使用者資訊（含 is_admin） |
 | GET | `/api/scrape-token` | JWT | 取得/生成 ScrapeToken |
-| POST | `/api/scrape` | JWT | 手動貼 Cookie 觸發爬蟲 |
+| POST | `/api/scrape-token/regenerate` | JWT | 重新產生 ScrapeToken，舊的立刻失效 |
 | GET | `/api/records` | JWT | 取得記錄（page_size 上限 100） |
 | GET | `/api/stats` | JWT | 整體統計（同 overall，舊版相容端點） |
 | GET | `/api/stats/overall` | JWT | 整體統計 |
@@ -224,18 +225,21 @@ LoginView → GET http://localhost:8080/auth/google
 ## Token 機制
 
 ### JWT（Access Token）
-- 有效期 15 分鐘，存 localStorage
-- 過期時 axios 401 interceptor 自動呼叫 `/auth/refresh` 換新 JWT，使用者無感知
+- 有效期 15 分鐘，**只存記憶體**（Pinia `auth.token`），不存 localStorage（見 #153）
+- 過期時 axios 401 interceptor 自動呼叫 `/auth/refresh` 換新 JWT，使用者無感知；重新整理頁面後由 router guard 呼叫 `restoreSession()` 用 cookie 換回來
 - Refresh 失敗才清除 token 並導回登入頁
 
 ### Refresh Token
-- 有效期 30 天，存 localStorage + DB（`users.refresh_token`）
-- 登入時由 `/auth/token` 一起回傳
-- 30 天內不需重新登入
+- 有效期 30 天，存 DB（`users.refresh_token`，**只存雜湊** `"h:" + SHA-256 hex`，見 #154）+ httpOnly cookie `ft_rt`（`Path=/auth`、`SameSite=Strict`，前端 JS 讀不到）
+- 每次 `/auth/refresh` 都輪替成新的一組（期限也重新算 30 天）；剛被換掉的舊組在 60 秒內（`prev_refresh_token`）仍可換 access token，給多分頁同時 refresh 用
+- 一個使用者同時只有一組 refresh token：在另一台裝置登入會讓前一台下次 refresh 失敗、需要重新登入（改版前就是這樣）
+- 前後端不同網域，`/auth/token`、`/auth/refresh`、`/auth/logout` 由 `frontend/vercel.json` rewrite（本機是 `vite.config.js` proxy）轉發到後端，cookie 才是第一方的；**這三支前端一律用相對路徑打（`authApi`），不要改回打 `VITE_API_URL`**
+- 30 天內不需重新登入；登出會清掉 DB 的 refresh token 跟 cookie
 
 ### ScrapeToken
-- 長期有效，存 DB，由使用者手動複製到擴充功能
+- 長期有效，存 DB，由「連結同步工具」一鍵送進擴充功能
 - 用於 `/scrape/*` 公開端點，不需 JWT
+- 同步工具頁可「重新產生金鑰」（`POST /api/scrape-token/regenerate`），舊的立刻失效，新的自動送進這台電腦的擴充功能
 
 ## Chrome 擴充功能
 
@@ -470,7 +474,7 @@ FRONTEND_URL=http://localhost:5173
 ADMIN_EMAIL=...
 ```
 
-`FRONTEND_URL` 同時用於 CORS 白名單，部署正式環境時改此值即可。
+`FRONTEND_URL` 同時用於 CORS 白名單，部署正式環境時改此值即可。擴充功能只放行固定 ID `gdclpkfeiocedicokoenhconeoocigeh`（`router.go` 的 `extensionOrigin`，由 manifest 的 `key` 決定，改 key 要一起改）。
 
 ## 已修正的問題
 
@@ -789,3 +793,22 @@ ADMIN_EMAIL=...
     - 管理者端點 `GET /api/admin/purchase-audits`（最近 200 筆，join users），`/admin/maintenance` 新增「花費金額修正紀錄」摺疊區塊：使用者、訂單編號、修正前／後（金額＋明細筆數）、差額、時間
     - 「無法自動修正」（重新解析也跟頁面小計對不上、或訂單在別的使用者底下）的訂單不會進這張表，只會出現在擴充功能操作記錄跟「抓取紀錄」的錯誤欄（`scrape_logs.error`）
     - 2026/12/11 用臨時測試使用者實際打本機 API 驗證過：少算的訂單 ¥1,000（1 筆）替換成 ¥5,000（2 筆）留下一筆紀錄；同樣內容再替換一次沒有多記；測試資料已清除
+153. 安全性修正三項（前端 3.1，擴充功能不用改）：
+    - **token 移出 localStorage**：access token 只放記憶體，refresh token 改成後端設的 httpOnly cookie（細節見「Token 機制」）。舊版使用者 localStorage 裡的 refresh token 會在第一次載入新版時送一次給 `/auth/refresh`，後端驗證成功改發 cookie、前端刪掉 localStorage 那份，不用重新登入。重新整理頁面時 router guard 會先 `restoreSession()`（換 token + 取 `/api/me`），順便修好「管理者頁面直接重新整理會被導回 Dashboard」（原本 guard 跑的時候 `auth.user` 還沒載入）
+    - **ScrapeToken 可重新產生**：同步工具頁新增「重新產生同步金鑰」區塊（頁內確認），其他電腦的擴充功能要各自重新點「連結同步工具」
+    - **OAuth 回調失敗改導回登入頁**：原本 token 交換失敗等情況直接吐英文 JSON，改成導回 `/?error=login_failed`，登入頁顯示「Google 登入失敗」，錯誤細節寫在後端 log
+    - 2026/12/30 用臨時測試使用者打本機 API 驗證過：舊版 body token → 200 + 發 cookie；只帶 cookie → 200；重新產生金鑰 → 新值；登出 → cookie 清除，舊 token 再用 → 401；Vite proxy `/auth/refresh` 正常轉發。**正式環境要部署後實際登入一次確認 Vercel rewrite 有把 Set-Cookie 帶回來**
+154. 安全性修正剩下的幾項（擴充功能 v3.8，`MinExtensionVersion` 維持 3.6；前端跟 #153 同批，3.1）：
+    - **CORS 只放行自家擴充功能**：原本放行任何 `chrome-extension://` 來源，改成只放行 `chrome-extension://gdclpkfeiocedicokoenhconeoocigeh`
+    - **refresh token 只存雜湊＋每次輪替**：DB 存 `"h:" + SHA-256 hex`，`db.go` 啟動時把舊的明文一次轉成雜湊（冪等，靠 `h:` 前綴分辨）。每次 refresh 換新的一組，用條件更新（`WHERE refresh_token = 舊雜湊`）確保同時兩個請求只有一個換成功，舊組 60 秒內仍可換 access token（`users.prev_refresh_token`/`prev_refresh_token_until`）
+    - **限流**（`middleware/ratelimit.go`，記憶體內固定時間窗）：`/auth/*` 依來源 IP 每分鐘 60 次（經 Vercel 轉發的那三支取 X-Forwarded-For 第一段），`/scrape/*` 依同步金鑰每分鐘 300 次（大約是正常抓取量的 5 倍以上，正常同步碰不到），超過回 429 + `Retry-After`。擴充功能 `backendFetch()` 碰到 429 會照 `Retry-After` 等一下自動重試（最多 3 次），舊版擴充功能沒有自動重試但正常使用也碰不到。已知限制：直接打 Render 的 `/auth/google` 系列，X-Forwarded-For 第一段可以被偽造，限流只是減量不是硬防線；只有一個 instance，重啟計數歸零
+    - **刪除舊版伺服器端爬蟲**：`POST /scrape`（`PublicScrape`）、`POST /api/scrape`（`TriggerScrape`）跟整個 `backend/scraper` 套件（會收使用者的 Fortune Cookie，擴充功能早就不用了），goquery 依賴一併移除
+    - **Google 登入不再用 email 改綁帳號**：google_id 找不到但 email 對到既有帳號時，只有那個帳號還沒記錄 google_id 才補上；已經綁定別的 google_id 就拒絕登入（導回 `/?error=login_failed`），避免 email 被重新分配給別人時被接管
+    - **擴充功能不用 innerHTML 放動態文字**：操作記錄、更新橫幅、全握團體提示改用 `textContent`／DOM 節點，換行改用 CSS `white-space: pre-line`
+    - 2026/12/31 本機驗證：遷移後 34 個使用者全部是雜湊、0 筆明文，另外塞一筆明文測試 token 重啟後也被轉換；舊版明文從 body 送 → 200 並發新 cookie；新 cookie 再 refresh → 輪替成另一組；60 秒內用舊組 → 200 不發 cookie；輪替兩次前的 token → 401；登出後兩組都 401；CORS 自家 ID／localhost 有 ACAO、別的擴充功能 ID／其他網域沒有；`/scrape`、`/api/scrape` 404；同一把金鑰 300 次後 429（含 Retry-After），換一把金鑰不受影響；`/auth` 同 IP 第 61 次起 429；限流讀過 body 後 handler 仍正常寫入；走 Vite proxy 的整套流程（舊 token 換 cookie → 只帶 cookie 換 token → `/api/me` → 登出 → 401）通過。測試資料已清除。擴充功能 popup 的畫面改動只做了語法檢查，沒有實際載入擴充功能看畫面
+155. 效能改善（前端跟 #153 同批，3.1；擴充功能不用改）：
+    - **先量測**：資料量 records 9,341／full_records 1,200／purchases 3,780。EXPLAIN ANALYZE 最重的全員個握 detail 查詢 DB 執行 17ms、個人分頁查詢 <2ms，但本機到 Supabase 一趟往返就 ~80ms，一支端點常要查 2～3 次（例：全握 overall 780ms）。瓶頸是往返次數不是缺索引，所以**沒有加複合索引**（以這個資料量加了量不出差別，之後資料量大一個級距再重新量）
+    - **全員統計快取**（`middleware/cache.go`）：`/api/global/*` 改成一個 route group 掛 `GlobalStatsCache()`，以完整網址（含查詢參數）當 key，只快取 200 回應，5 分鐘到期；這些端點不篩 user_id，所以全站共用同一份。`InvalidateCacheOnWrite()` 全域掛載：任何非 GET/HEAD/OPTIONS 且狀態碼 < 400 的請求結束後把世代號 +1，舊快取直接作廢（`/auth/*` 跟 `/scrape/log` 不算寫入）；查詢途中如果有寫入進來，那次結果不存。回應帶 `X-Cache: HIT/MISS` 方便除錯。記憶體內、單一 instance，重啟就清空。實測快取命中 0～15ms（原本 80～780ms），`cache_test.go` 測過：命中、不同參數分開、`/scrape/log`／失敗的寫入／`/auth` 不作廢、成功寫入作廢、錯誤不快取
+    - **Element Plus 按需載入**：`main.js` 原本 `app.use(ElementPlus)` 整包載入，還把 `@element-plus/icons-vue` 全部圖示註冊成全域元件（整個前端一個圖示都沒用）；改用 `unplugin-vue-components` 的 `ElementPlusResolver({ importStyle: false })`（`vite.config.js`），元件依各頁實際用到的自動引入、跟著頁面拆 chunk，樣式仍由 `main.js` 引入整份 CSS。主 bundle 1,099KB（gzip 345KB）→ 117KB（gzip 44KB）。`@element-plus/icons-vue` 套件還在 package.json，之後要用圖示要在元件裡自己 import。**新增頁面直接寫 `<el-xxx>` 就好，不用 import，也不要再改回全域 `app.use(ElementPlus)`**；`ElMessage`／`ElMessageBox` 照舊從 `element-plus` import
+    - **伺服器喚醒中提示**（`utils/serverWake.js`）：`api`／`authApi` 兩個 axios instance 都掛 `trackSlowRequests()`，有任何請求超過 4 秒還沒回來，`App.vue` 最上方顯示「伺服器喚醒中，第一次連線可能需要 30～60 秒，請稍候…」，全部請求結束就收起來。tracking 的 interceptor 要比 401 重試的 interceptor 先掛，重試時計數才不會多算
+    - 2026/12/31 驗證：無頭 Chrome 用正式 build 逐頁載入 17 個頁面（含管理頁，用管理者帳號的 `prev_refresh_token` 備用欄位暫時發 10 分鐘測試 token，驗完已還原原值），全部沒有未解析的 `<el-*>` 標籤、沒有 JS 例外或 console 錯誤，截圖確認樣式正常；用 CDP 把 `/status` 延遲 8 秒模擬冷啟動，2 秒時沒有提示、6 秒時出現、請求回來後消失。另外確認正式環境 Render 前面的 Cloudflare 已經有 brotli 壓縮，不用另外加 gzip

@@ -180,6 +180,14 @@ func Init(cfg *config.Config) {
 	`)
 
 	backfillFullEventKeys()
+
+	// refresh token 改成只存雜湊（見 #154）：把改版前存的明文一次轉成 "h:" + SHA-256 hex。
+	// 冪等，靠 "h:" 前綴分辨已經轉過的；雜湊算法要跟 handlers.hashRefreshToken 一致（UTF-8 字串的 SHA-256）
+	DB.Exec(`
+		UPDATE users
+		SET refresh_token = 'h:' || encode(sha256(convert_to(refresh_token, 'UTF8')), 'hex')
+		WHERE refresh_token IS NOT NULL AND refresh_token <> '' AND refresh_token NOT LIKE 'h:%'
+	`)
 }
 
 // backfillFullEventKeys 回填全握相關資料表新增的 event_key（活動代號，見 #146），冪等，只處理還是空字串的列：

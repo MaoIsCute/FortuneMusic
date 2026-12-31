@@ -64,7 +64,8 @@ onMounted(async () => {
   try {
     const res = await exchangeToken(code)
     auth.setToken(res.data.token)
-    auth.setRefreshToken(res.data.refresh_token)
+    localStorage.removeItem('token')
+    localStorage.removeItem('refreshToken')
   } catch {
     error.value = '登入失敗，請重試'
     redirectToLogin()

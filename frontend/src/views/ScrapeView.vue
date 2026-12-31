@@ -55,6 +55,24 @@
         每個 Fortune 帳號只能連結一個 Fortune Tracker 帳號，已被其他人連結的帳號無法同步，需要轉移請聯絡管理者。
       </p>
     </div>
+
+    <!-- 重新產生同步金鑰 -->
+    <div class="setup-card accounts-card">
+      <h2 class="accounts-title">重新產生同步金鑰</h2>
+      <p class="accounts-note">
+        同步工具靠一組金鑰把資料送到你的帳號。如果懷疑金鑰外流（例如把同步工具的資料夾給了別人），可以重新產生，舊的會立刻失效。
+        這台電腦的同步工具會自動更新；其他電腦上的同步工具要各自重新點「連結同步工具」。
+      </p>
+      <div v-if="!regenConfirm">
+        <el-button size="small" @click="regenConfirm = true; regenMsg = ''">重新產生金鑰</el-button>
+      </div>
+      <div v-else class="regen-confirm">
+        <span>確定要讓舊金鑰失效？</span>
+        <el-button size="small" type="danger" :loading="regenLoading" @click="regenerate">確定重新產生</el-button>
+        <el-button size="small" :disabled="regenLoading" @click="regenConfirm = false">取消</el-button>
+      </div>
+      <p v-if="regenMsg" :class="['status-msg', regenType]">{{ regenMsg }}</p>
+    </div>
   </div>
 </template>
 
@@ -69,7 +87,7 @@ function copy() {
   copied.value = true
   setTimeout(() => { copied.value = false }, 2000)
 }
-import { getScrapeToken, getStatus, getMyFortuneAccounts } from '../api/index'
+import { getScrapeToken, regenerateScrapeToken, getStatus, getMyFortuneAccounts } from '../api/index'
 
 const EXTENSION_ID = 'gdclpkfeiocedicokoenhconeoocigeh'
 
@@ -102,30 +120,61 @@ onMounted(async () => {
   } catch {}
 })
 
+// 把同步金鑰送進擴充功能
+function sendTokenToExtension(token) {
+  const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080'
+  return new Promise((resolve, reject) => {
+    if (!window.chrome?.runtime?.sendMessage) { reject(new Error('not_found')); return }
+    chrome.runtime.sendMessage(
+      EXTENSION_ID,
+      { type: 'FORTUNE_SETUP', token, backendUrl },
+      (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message))
+        } else if (response?.success) {
+          resolve()
+        } else {
+          reject(new Error('擴充功能回應失敗'))
+        }
+      }
+    )
+  })
+}
+
+// 重新產生同步金鑰：舊的立刻失效（例如懷疑外流），再把新的送進這台電腦的擴充功能。
+// 其他電腦上的擴充功能要各自在同步工具頁重新點一次「連結同步工具」。
+const regenConfirm = ref(false)
+const regenLoading = ref(false)
+const regenMsg     = ref('')
+const regenType    = ref('')
+async function regenerate() {
+  regenLoading.value = true
+  regenMsg.value = ''
+  try {
+    const res = await regenerateScrapeToken()
+    try {
+      await sendTokenToExtension(res.data.scrape_token)
+      regenMsg.value  = '已重新產生，這台電腦的同步工具也已更新。其他電腦的同步工具需要各自重新連結。'
+      regenType.value = 'success'
+    } catch {
+      regenMsg.value  = '已重新產生，但沒找到這台電腦的同步工具。安裝同步工具的電腦請重新點「連結同步工具」。'
+      regenType.value = 'error'
+    }
+  } catch {
+    regenMsg.value  = '重新產生失敗，請稍後再試。'
+    regenType.value = 'error'
+  } finally {
+    regenLoading.value = false
+    regenConfirm.value = false
+  }
+}
+
 async function authorize() {
   loading.value   = true
   statusMsg.value = ''
   try {
     const res = await getScrapeToken()
-    const token      = res.data.scrape_token
-    const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080'
-
-    await new Promise((resolve, reject) => {
-      if (!window.chrome?.runtime?.sendMessage) { reject(new Error('not_found')); return }
-      chrome.runtime.sendMessage(
-        EXTENSION_ID,
-        { type: 'FORTUNE_SETUP', token, backendUrl },
-        (response) => {
-          if (chrome.runtime.lastError) {
-            reject(new Error(chrome.runtime.lastError.message))
-          } else if (response?.success) {
-            resolve()
-          } else {
-            reject(new Error('擴充功能回應失敗'))
-          }
-        }
-      )
-    })
+    await sendTokenToExtension(res.data.scrape_token)
 
     statusMsg.value  = '連結成功！同步工具已設定完成。'
     statusType.value = 'success'
@@ -224,6 +273,7 @@ html.dark .hint-box { background: #14532d; border-color: #166534; color: #bbf7d0
 .accounts-title { font-size: 16px; font-weight: 600; margin: 0; }
 .accounts-list { margin: 0; padding-left: 18px; font-size: 14px; }
 .accounts-note { margin: 0; font-size: 12px; color: #888; line-height: 1.6; }
+.regen-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
 html.dark .setup-card { background: #1e2030; }
 html.dark .desc { color: #b8bdcc; }
 </style>

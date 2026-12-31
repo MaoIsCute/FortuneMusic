@@ -52,22 +52,32 @@ function checkExtensionVersion(res) {
   const current = chrome.runtime.getManifest().version
   if (parseFloat(current) < parseFloat(latest)) {
     const banner = document.getElementById('updateBanner')
-    banner.innerHTML = `⚠️ 有新版本可用（目前 v${current}，最新 v${latest}），建議重新下載安裝。` +
-      `<a href="https://fortunemusic.vercel.app/FTExtension.zip" target="_blank">立即更新 →</a>`
+    const link = document.createElement('a')
+    link.href = 'https://fortunemusic.vercel.app/FTExtension.zip'
+    link.target = '_blank'
+    link.textContent = '立即更新 →'
+    banner.replaceChildren(`⚠️ 有新版本可用（目前 v${current}，最新 v${latest}），建議重新下載安裝。`, link)
     banner.style.display = 'block'
   }
 }
 
 // 所有打後端 /scrape/* 的請求都要經過這裡，統一帶上擴充功能版本號，
 // 後端會比對最低版本、版本太舊直接擋下（HTTP 426），避免舊版持續送進已知有問題的資料
-function backendFetch(url, options = {}) {
-  return fetch(url, {
-    ...options,
-    headers: {
-      ...(options.headers || {}),
-      'X-Extension-Version': chrome.runtime.getManifest().version,
-    },
-  }).then(res => { checkExtensionVersion(res); return res })
+// 後端有限流（每把同步金鑰每分鐘上限，正常抓取遠遠用不到），真的碰到 429 就照 Retry-After 等一下自動重試
+async function backendFetch(url, options = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        ...(options.headers || {}),
+        'X-Extension-Version': chrome.runtime.getManifest().version,
+      },
+    })
+    checkExtensionVersion(res)
+    if (res.status !== 429 || attempt >= 3) return res
+    const wait = Math.min(parseInt(res.headers.get('Retry-After'), 10) || 10, 60)
+    await new Promise(r => setTimeout(r, wait * 1000))
+  }
 }
 
 // 後端擋下版本過舊的請求時會回傳 { error: 'extension_outdated', message }，
@@ -75,6 +85,9 @@ function backendFetch(url, options = {}) {
 function fetchErrorMessage(json, fallback) {
   if (json?.error === 'extension_outdated') {
     return json.message || '同步工具版本過舊，請重新下載安裝最新版後再試'
+  }
+  if (json?.error === 'rate_limited') {
+    return json.message || '請求太頻繁，請稍等一分鐘後再試'
   }
   // 帳號綁定被擋（這個 Fortune 帳號已連結到別的 Tracker 帳號）或讀不到登入帳號，後端的訊息就是給使用者看的
   if ((json?.error === 'account_bound_other' || json?.error === 'account_missing') && json.message) {
@@ -532,13 +545,22 @@ function addLogEntry(type, newCount, skipCount, errorMsg, stopped = false, elaps
     : isStopped ?`已停止 · 新增 ${newCount} 筆${skipCount > 0 ? ' · 跳過 ' + skipCount : ''}${timeStr}`
     : isEmpty   ? `無新資料${timeStr}`
     : `新增 ${newCount} 筆${skipCount > 0 ? ' · 跳過 ' + skipCount : ''}${timeStr}`
-  if (hasWarning) body += `<br>⚠️ ${warningMsg}`
+  if (hasWarning) body += `\n⚠️ ${warningMsg}`
 
+  // 訊息裡會夾帶後端或網站回傳的文字，一律用 textContent 放進去，不用 innerHTML（換行靠 CSS pre-line）
   const el = document.createElement('div')
   el.className = 'log-entry ' + cls
-  el.innerHTML =
-    '<div class="log-entry-header"><span>' + icon + ' ' + type + '</span><span>' + t + '</span></div>' +
-    '<div class="log-entry-body">' + body + '</div>'
+  const header = document.createElement('div')
+  header.className = 'log-entry-header'
+  const left  = document.createElement('span')
+  const right = document.createElement('span')
+  left.textContent  = icon + ' ' + type
+  right.textContent = t
+  header.append(left, right)
+  const bodyEl = document.createElement('div')
+  bodyEl.className = 'log-entry-body'
+  bodyEl.textContent = body
+  el.append(header, bodyEl)
   logList.insertBefore(el, logList.firstChild)
 }
 
@@ -1070,7 +1092,7 @@ function applyGroupConstraints() {
     fullStartEl.value = min
     fullEndEl.value    = GROUP_DEFAULT_END[group] ?? min
     const groupLabel = fullGroupEl.options[fullGroupEl.selectedIndex]?.text || group
-    fullGroupHintEl.innerHTML = `ℹ️ ${groupLabel} 最早收錄於系統的資料為 ${min}單。<br>起始單最小為 ${min}。`
+    fullGroupHintEl.textContent = `ℹ️ ${groupLabel} 最早收錄於系統的資料為 ${min}單。\n起始單最小為 ${min}。`
     fullGroupHintEl.style.display = 'block'
   } else {
     fullGroupHintEl.style.display = 'none'
