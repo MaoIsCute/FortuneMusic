@@ -10,5 +10,10 @@
       "entrypoint": "main.go",
       "routePrefix": "/_/backend"
     }
-  }
+  },
+  "rewrites": [
+    { "source": "/auth/token", "destination": "https://fortunemusictracker.onrender.com/auth/token" },
+    { "source": "/auth/refresh", "destination": "https://fortunemusictracker.onrender.com/auth/refresh" },
+    { "source": "/auth/logout", "destination": "https://fortunemusictracker.onrender.com/auth/logout" }
+  ]
 }
